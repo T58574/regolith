@@ -1,0 +1,326 @@
+# PROJECT BRIEF: **MARS COLONY** — Multiplayer Voxel Survival Sandbox
+
+**Document type:** Master Development Spec (prompt-task)
+**Version:** V1.0 (server-based, multiplayer, voxel)
+**Language:** English (source code, docs, comments)
+**Delivery:** Full project, runnable on `localhost`
+
+---
+
+## 1. Executive Summary
+
+Build **Mars Colony** — a realistic co-op voxel survival sandbox for 1–4 players over LAN. It is *not* a linear game: no tutorials, no missions, no prestige, no victory conditions. The only "fail" state is the death of the entire colony.
+
+**Setting.** Earth, 2049. The world is in collapse — war, famine, ecological ruin. A final cargo shuttle, *Hope*, carries 6 elite survivors (3M / 3F) on a one-way trip to Mars with AI local robotic engeneer. They must dig in around the shuttle, pressurize a habitat, and grow a self-sustaining colony. 
+
+**Pillars.**
+1. **Realism-first** — every resource, process, and failure mode should be physically plausible.
+2. **Logistics over clicking** — actual courier robots with paths, buffers, and cargo; no magical resource teleports.
+3. **Chill sandbox** — the game must be interesting even when idle (animated colonists, roaming rovers, weather, sky, permanent footprints).
+4. **Voxel aesthetic** — 3D voxel world, not 2D pixel art. Readable silhouettes, unique per building type.
+
+---
+
+## 2. Technical Stack - any
+
+---
+
+## 4. Voxel Rendering Engine
+
+### 4.1. Coordinate system
+
+- **Game grid:** 64×64 cells, each cell = **3×3 meters** (map = 192×192 m).
+- **Voxel grid:** 1 voxel = **0.5 m**. So one cell = 6×6×N voxels.
+- **Building footprints:** a "large" building is 6×6 m = **2×2 cells** = **12×12 voxels** in footprint.
+- **Map budget:** target 100 large buildings placed comfortably → 64×64 cells is sufficient (≈ 4000 buildable cells vs ~400 needed for 100 buildings + spacing).
+
+### 4.2. Rendering strategy
+
+- **Chunked voxel world:** 16×16 cells per chunk (32×32 voxels). Each chunk stores a sparse voxel array (`Uint8Array` palette indices).
+- **Greedy meshing:** only surface voxels rendered, merged quads where possible. Chunk dirty → remesh async.
+- **Instanced rendering** per chunk with `drawElementsInstanced`. One draw call per material (terrain / building / water / transparent).
+- **Palette:** 16-color `Uint8` palette per chunk, uploaded as a 1D texture uniform. Same palette handles Mars terrain and buildings.
+- **Frustum culling** per chunk + **LOD:** chunks farther than 40 cells render at half voxel density (sparse sampling).
+- **Shadows:** simple **directional shadow map** for sun, updated once per in-game hour (not every frame) — long, sharp Mars-style shadows.
+- **Sky:** skydome rendered with fragment shader — gradient + sun disk + Earth billboard + Phobos/Deimos sprites + procedural stars (dither pattern, not particles).
+- **Post-process:** color grading LUT (butterscotch day / deep blue night / dusty yellow storm), applied as a single fullscreen pass.
+
+### 4.3. Voxel model generation (buildings)
+
+Each building type ships **a procedural voxel generator** — a function `generate(level, seed) → VoxelVolume`.
+
+- Uses a **grammar**: base + modules (dish, mast, tank, chimney, window grid, dome, antenna, solar array, etc.).
+- Different silhouettes per type — **no universal prism**. Examples:
+  - `SolarPanel`: tilted frame + dark panel grid + thin supports.
+  - `Smelter`: cylinder body + chimney + vent pipes + glow at night.
+  - `Greenhouse`: transparent dome (separate render pass with `alpha`).
+  - `CommTower`: lattice mast + rotating dish (animated).
+  - `FissionReactor`: half-buried sphere + radiator fins.
+  - `ShuttleFactory`: hangar with sliding doors.
+- **L3 visual differences:** extra voxel details (larger dish, glowing core, extra modules).
+
+### 4.4. Terrain
+
+- Heightmap generated from 2D simplex noise + crater stamps + dune fields.
+- Biome mask: plains / crater / dune / rock / ice-vein / rare-vein / dry-river.
+- **Rendering:** voxel terrain (not textured quads) — same greedy mesher as buildings. Mars palettes:
+  - Dust: `#cc9165` → `#996042`
+  - Shadowed dust: `#523021`
+  - Ice: `#b3d4e6` (cold tint)
+  - Rock: `#4d4d4d` → `#2d1810`
+- **Permanent footprints:** offscreen texture (4096×4096 RGBA) covering the whole map. Rovers/colonists stamp a dark pixel per step. Only **dust storms** clear the texture. This is a signature feature.
+
+### 4.5. Performance targets
+
+- **60 FPS** at 1080p on GTX 1050 / integrated Iris Xe (LAN multiplayer).
+- **CPU:** fixed 10 Hz sim on server; client only interpolates and renders.
+- **Memory:** < 400 MB client, < 150 MB server.
+- **Network:** < 20 KB/s per client on LAN.
+
+---
+
+## 5. Simulation Core (Server-Authoritative)
+
+- **Fixed timestep: 10 Hz.** Server owns all state.
+- **Deterministic:** seeded RNG (`mulberry32`) — same seed + same input order = same sim.
+- **Owned systems:** energy grid, resource flow, colonist health/MH, robot pathing, weather, events, tech unlocks, save/load.
+
+### 5.1. Energy grid (per §8 of previous design)
+
+- Buildings must be cable-connected. **Automatic pathing** of cables (server-side A*).
+- Per-tile loss = 2% (reduced to 1% by `e_cables`). Cable Junction resets accumulated loss.
+- If `supply < demand` and batteries empty → all consumers run at `supply/demand` ratio.
+- Buildings disconnected from any source → **offline** (no production, no consumption).
+
+### 5.2. Resource flow (per §3)
+
+- 13 resources: Regolith, Ice, Water, Oxygen, Nitrogen, Food, Iron, Silicon, Aluminum, Electronics, Fuel, Rare Metals, plus **Rare Ore**.
+- **Production buffers:** every extractor has a buffer (e.g. 50 regolith). When full → stalls.
+- **Courier logistics:** storage is *only* filled by delivery robots physically arriving. No magic.
+- **Processors** (Smelter, Electrolysis, etc.) have input + output buffers, consume from input, produce to output.
+
+### 5.3. Colonists (per §6)
+
+- No "comfort" stat. **Physical HP (0–100)** and **Mental Health (0–100)** per colonist.
+- Instant death conditions: **no helmet on Mars** (instant, no HP roll), suffocation at 0 HP, radiation at 0 HP, etc.
+- Efficiency = `0.5 + HP/200 + MH/250` (clamped 0.5–1.4).
+- **6 roles:** Botanist, Engineer, Scientist, Medic, Pilot, Worker. Auto-assignment by priority, manual override.
+- **Reproduction:** only via `co_children` keystone tech + dedicated **Family Quarters** building (fully pressurized, heated, radiation-shielded). Mother is **disabled for 1 in-game year (~668 sols at 120s/sol ≈ 22 real hours)**. Child matures after another year. Long-term strategy, not a quick win.
+
+### 5.4. Robots (per §7)
+
+- **Types:** Rover I, Rover II, Mining Rover, Engineer Robot, Transporter, Humanoid with self ai.
+- **Real couriers:** each robot is a physical entity with A* path, cargo, buffer.
+- **Server-side A*** on grid with obstacles. Client-side visual A* for animating paths (cached).
+- **Movement:** rover-style (ground), not flying. Leaves permanent track.
+- **Priority system:** player sets "what to prioritize" (e.g. O₂ emergency). Server assigns jobs by priority + proximity.
+
+### 5.5. Weather (per §10)
+
+4 storm types, each with **advance warning** (Comm Tower widens it):
+- Dust Storm, Sand Storm, Magnetic Storm, Solar Flare.
+- **Automatic colonist behavior:** they flee to pressurized shelter if the warning exists and the role allows. Player can override priorities.
+- Effects: solar output loss, robot slowdown, electronics failure chance, radiation damage.
+
+### 5.6. Damage & repair (per §10)
+
+- Buildings have HP. Meteors / storms / flares deal damage.
+- **No repair dock.** Repair by **Engineer colonists** or **Engineer Robots** with engineering skill. Manual or auto.
+- Damaged building → reduced output proportional to HP.
+
+---
+
+## 6. Multiplayer Architecture
+
+### 6.1. Modes
+
+| Mode | Description |
+|---|---|
+| **Single** | 1 player, server still runs (offline-feel, save/load works). |
+| **LAN Co-op** | Host runs "Мультиплеерная игра" в меню, ему пишется ip адрес для подключения, он отправляет другу в локальной сети и друг подключается в загруженную игру или в новую.
+| **Spectator** | Join without a character (optional, low priority). |
+
+### 6.2. Shared vs Per-Player
+
+**Default: everything is shared.**
+- **Resource pool:** shared. Any player spends from it.
+- **Buildings:** shared ownership — any player can build; **only the builder or host can demolish** (permission model, toggle in lobby).
+- **Colonists:** shared pool, but each player can **assign a role priority**; the sim respects a global priority queue with player-slot fairness.
+- **Robots:** shared pool, each robot has an assigned "owner" (who queued it) for deletion rights; ownership transfers to host if owner leaves.
+
+### 6.3. Conflict resolution
+
+- **Last-write-wins** on build/demolish commands within the same tick window (100 ms).
+- **Deletion requires** the object's owner or host.
+- **Overlays** — each player has a **color tag** (Red / Blue / Green / Yellow). Their buildings and robots get a small colored dot in the 3D scene so other players know who did what.
+- **Chat** (text, no voice) in a small panel.
+- **Player list** in HUD: name, color, ping, cursor position (highlighted ghost in 3D for others).
+
+### 6.4. Sync strategy
+
+- **Server-authoritative**, clients are display + intent-senders.
+- **Intents** from client → server: `build`, `upgrade`, `demolish`, `assign`, `speed`, `pause`, `select`, `chat`, `research`, `craft`, `robot_order`.
+- **Server → clients:** every 100 ms (10 Hz) it sends a **state snapshot** (binary, delta-compressed vs last ACKed). Full snapshot on join.
+- **Client interpolation:** render world at ~60 FPS by interpolating between last 2 snapshots. Camera is **fully client-side** (no latency).
+- **Prediction:** optimistic for the *player's own* build ghost placement (immediate visual feedback), server can reject → snap back + toast.
+- **Reconnection:** server keeps a lobby-scoped state; reconnect with session token restores view. Player entities don't "lose" colonists — colony continues.
+
+### 6.5. Time control
+
+- **Host controls** pause / 1× / 2× / 4×. All clients follow.
+- Clock **pauses** automatically when host pauses.
+- **No time-travel, no per-player time.**
+
+### 6.6. Saves
+
+- **Server-side** JSON files in `saves/` (3 manual slots + autosave).
+- Save format: `{ version, seed, tick, resources, buildings, colonists, robots, tech, weather, players, ... }`.
+- **Save in multiplayer:** any player with permission can trigger; server pauses briefly, writes, resumes.
+- **Load in multiplayer:** host loads, all clients resync.
+- **Export / Import:** copy JSON to clipboard (for sharing worlds).
+
+### 6.7. Lobby
+
+- On launch: host fills lobby (name, color, slot). Players see a "waiting for host" screen.
+- **Start** button (host only). The colony starts with the initial 6 colonists distributed — **all 4 players see the same crew, no split.**
+- Each player has **priority sliders**: which roles/robots to auto-assign.
+
+### 6.8. Edge cases
+
+- Player disconnects → their selection clears, their "reserved" builds stay, they reconnect seamlessly.
+- Host disconnects → **game ends** for all (with save prompt). No migration in V2.
+- **Chat flood protection:** 5 msg/s per client.
+
+---
+
+## 7. Content (cross-reference to prior design)
+
+### 7.1. Resources (13 + Rare Ore)
+
+See prior spec — real chemistry chain (Ice → Water → O₂; Sabatier → CH₄ + LOX; Regolith → Fe/Si/Al; Silicon + Rare → Electronics; etc.).
+
+### 7.2. Buildings (~30 types, 5 tiers)
+
+T1 (basic) through T5 (endgame). Each has:
+- **Footprint:** minimum 1×1 cell; large buildings are 2×2 cells = 6×6 m.
+- **Cost:** in real resources (see chemistry chain).
+- **Power:** consumption, or production (Solar day, RTG always, Fission always, Fusion always).
+- **Crew slots:** 0–3.
+- **L1/L2/L3 upgrades:** L2 ≈ 30–40% of L1 cost, L3 ≈ 40–50%. L3 unique bonuses live in **tech tree**, not on buildings.
+- **Procedural voxel model** per level.
+
+Building list (T1–T5) and tech tree (62 nodes, 6 branches, 5 keystones/mutual exclusives) — **as specified in prior design document; treat it as authoritative.**
+
+### 7.3. Tech tree — separate full-screen tab (PoE-style)
+
+- Interactive canvas: pan, zoom, node click → tooltip with cost + effect, right-click to queue.
+- **6 branches:** ENERGY, LIFE, CONSTRUCTION, ROBOTICS, CHEMISTRY, COLONIZATION.
+- **62 nodes**, 5 mutual-exclusive pairs (keystones).
+- **Research requires** the Science Lab or Shuttle's built-in 1 science/sol + Scientists assigned.
+- **Visual:** nodes as SVG squares, edges as SVG lines; locked = dim, affordable = bright, owned = solid fill + glow.
+
+### 7.4. Shuttle system (Earth trade)
+
+- **Shuttle Factory** + **Launch Pad** + **Landing Pad** required.
+- **Earth–Mars alignment window** every ~26 sols (visible on HUD). During a window:
+  - Player can **launch a shuttle** with a cargo manifest (e.g. 200 Rare Metals + 100 Electronics + 5 artifacts).
+  - Requires **Fuel** (Sabatier-produced LOX/LCH₄) — costs real amounts.
+  - Shuttle travels **8 sols** to Earth, returns **12 sols** later with traded goods (chosen from a list: extra colonists, rare tech data, advanced alloys).
+- **"Return Crew" button:** available once a shuttle + enough fuel. Sends 1–6 colonists back to Earth. **Sacrifice, not victory** — removes those colonists from your colony, but the game continues (and colony is that much weaker). Pop a final log entry. No end screen.
+- **Hope (starting shuttle):** stays forever, gives initial housing + battery + science. After building a Habitat + Research Lab, it can be **scrapped** for a one-time lump of Rare Metals and Electronics (requires confirmation modal). Cannot be un-scrapped.
+
+### 7.5. Artifacts (Mars-specific)
+
+8 artifact types (see prior design): Perseverance, Curiosity, Zhurong, Mars-3, ExoMars, crashed supply ship, abandoned pre-collapse colony, old Soviet probe. Found in deep-mining or on special map tiles. Effects range from research bonuses to one-off resource caches to "mystery log" flavor text. All log in **Archive** tab.
+
+### 7.6. Achievements (30–40, difficult)
+
+Per prior spec. Notification toast on unlock, gold-bordered toast (no emoji — SVG laurel or trophy icon drawn in `icons.js`).
+
+---
+
+## 8. UI / UX
+
+### 8.1. Layout
+
+```
+┌────────────────────────────────────────────────────────────┐
+│ HUD: 6 resources + delta · energy bar · sol/day/night ·   │
+│ speed [⏸ 1× 2× 4×] · RU/EN · Save/Load/Settings · players │
+├───────────────────────────────┬────────────────────────────┤
+│                               │ RIGHT DRAWER:              │
+│      WebGL CANVAS             │ [Build][Tech][Crew]        │
+│      (voxel world)            │ [Robots][Archive]          │
+│                               │                            │
+│                               │ context depends on tab     │
+│                               │                            │
+├───────────────────────────────┴────────────────────────────┤
+│ BOTTOM BAR: selected object info, L2/L3 upg, demolish      │
+├────────────────────────────────────────────────────────────┤
+│ TOASTS (left-bottom)                    CHAT (right-bottom)│
+└────────────────────────────────────────────────────────────┘
+```
+
+### 8.2. Interactions
+
+- **WASD / arrows** pan camera. **Mouse wheel** zoom. **Middle-drag** pan. **Q/E** rotate (if we go ortho-isometric).
+- **Left click** on building → select. **Shift+click** on empty cell in Build mode → queue next.
+- **Right click** → cancel / deselect. In Build mode with ghost: right-click cancels ghost.
+- **Delete** → demolish selected (with confirm for costly buildings).
+- **Hotkeys:** `Space` pause, `1/2/3/4` speeds, `B` build tab, `T` tech, `C` crew, `R` robots, `A` archive, `Esc` close menu, `F` fast-forward to next event, `H` help.
+- **Drag build:** click-drag to paint a sequence of identical buildings (with automatic spacing).
+- **Shift+click on queue** removes one item.
+- **Undo** (`Ctrl+Z`): reverses the last *building* or *upgrade* action (not demolish). Stored on server, 1-level undo.
+
+### 8.3. QoL (all per prior checklist)
+
+- Auto-assign workers with priority sliders.
+- Smart alerts (thresholds configurable).
+- Build menu filters: category / tier / affordable / unlocked-only.
+- Save with preview thumbnail (canvas snapshot as base64 stored server-side).
+- **No minimap.** No screen shake. No weather overlay.
+
+### 8.4. Icons
+
+All icons drawn as **inline SVG**, `stroke="currentColor" fill="none" stroke-width="1.6"`. Hand-authored for: each resource, each building category, each tech branch, each role, each weather type, each UI action. **No emoji anywhere in the codebase** (lint check on final build).
+
+### 8.5. Languages
+
+- RU, full string dictionary, language switcher in HUD (persists per player via localStorage).
+- All UI text through `t(key)`.
+
+---
+
+## 9. Need Performance Tracking in interface log
+
+| Metric | Target |
+|---|---|
+| Client FPS
+| Server tick budget
+| Memory | client
+| Network (LAN)
+| Save/load (100 buildings)
+| Initial page load
+
+**Optimizations:**
+- Instanced voxel rendering + greedy meshing.
+- Async chunk remeshing in a **Web Worker**.
+- Offscreen persistent footprint texture.
+- Delta-encoded snapshots.
+- Frustum culling.
+- Terrain LOD for distant chunks.
+- Static geometry (buildings) cached in GPU buffers; only re-upload on change.
+
+---
+
+## 12. Final Notes for the Implementing Team
+
+- **Data-driven content:** buildings, tech, resources, artifacts, achievements, weather, and localization all live in `server/data/*.json`. Adding content should require **no code changes** — only new data + (for buildings) a voxel generator function referenced by name.
+- **Deterministic sim is mandatory.** This makes debugging, replays, and future networking sane.
+- **Voxel look is a feature, not decoration.** It must feel like a coherent Mars diorama. Test with screenshots — if a building silhouette doesn't read at a glance, redesign it.
+- **Ship often.** Every milestone is a playable build. No "big bang" integration.
+- **The colony should feel alive even when idle.** This is the single most important non-functional goal.
+
+Once the player can place a building and see the sim tick, we have a vertical slice. Everything else is content and polish on top of that spine.**
+
+---
