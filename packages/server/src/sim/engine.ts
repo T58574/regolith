@@ -1,22 +1,25 @@
 import crypto from "node:crypto";
 import {
-  GRID_SIZE_CELLS,
   Mulberry32,
+  PLANET_FACE_SIZE,
   SAVE_SCHEMA_VERSION,
   SIM_TICK_HZ,
   WORLD_PRESETS,
-  cellKey,
+  advanceAlongPlanetSurface,
   generateMarsTerrain,
   getBiomeAt,
-  isFootprintInBounds,
+  isPlanetFootprintInBounds,
+  planetCellKey,
+  planetSurfaceDistanceCells,
   type BuildingSnapshot,
   type BuildingStatusReason,
   type ClientIntent,
   type ColonistRole,
   type ColonistSnapshot,
-  type GridCoord,
   type LogisticsPriorities,
   type MarsTerrain,
+  type PlanetCell,
+  type PlanetFace,
   type PowerCableSegment,
   type PowerStats,
   type ResourceAmountMap,
@@ -35,6 +38,7 @@ import { solvePowerGrid } from "./power.js";
 export interface BuildingEntity {
   id: number;
   defId: string;
+  face: PlanetFace;
   x: number;
   y: number;
   level: 1 | 2 | 3;
@@ -50,6 +54,7 @@ export interface BuildingEntity {
 export interface RobotEntity {
   id: number;
   defId: string;
+  face: PlanetFace;
   x: number;
   y: number;
   heading: number;
@@ -59,7 +64,7 @@ export interface RobotEntity {
   cargoAmount: number;
   jobSourceId: number | null;
   jobDestId: number | null;
-  path: GridCoord[];
+  path: PlanetCell[];
 }
 
 export interface IntentResult {
@@ -187,11 +192,12 @@ export class SimEngine {
     if (!hopeDef) {
       throw new Error("Missing hope_shuttle building definition");
     }
-    const center = Math.floor(GRID_SIZE_CELLS / 2) - 1;
-    const hope = this.placeBuildingInternal("hope_shuttle", center, center, "colony");
+    const landingFace: PlanetFace = 0;
+    const center = Math.floor(PLANET_FACE_SIZE / 2) - 1; // 23 -> 2x2 spans 23..24
+    const hope = this.placeBuildingInternal("hope_shuttle", landingFace, center, center, "colony");
 
-    this.spawnRobotInternal("rover_mk1", center - 1, center + 1, "colony");
-    this.spawnRobotInternal("rover_mk1", center + 2, center + 1, "colony");
+    this.spawnRobotInternal("rover_mk1", landingFace, center - 1, center + 1, "colony");
+    this.spawnRobotInternal("rover_mk1", landingFace, center + 2, center + 1, "colony");
 
     for (const c of STARTING_COLONISTS) {
       const id = this.nextEntityId++;
@@ -204,8 +210,10 @@ export class SimEngine {
         mh: 90,
         alive: true,
         helmetOn: true,
-        x: center + 1,
-        y: center + 1,
+        face: landingFace,
+        x: center + 0.5,
+        y: center + 0.5,
+        heading: 0,
         state: "sheltered",
         assignedBuildingId: null,
         inShelterId: hope.id,
@@ -216,6 +224,7 @@ export class SimEngine {
 
   private placeBuildingInternal(
     defId: string,
+    face: PlanetFace,
     x: number,
     y: number,
     ownerId: string,
@@ -226,6 +235,7 @@ export class SimEngine {
     const entity: BuildingEntity = {
       id,
       defId,
+      face,
       x,
       y,
       level: 1,
@@ -241,7 +251,7 @@ export class SimEngine {
     const [w, h] = def.footprint;
     for (let dy = 0; dy < h; dy++) {
       for (let dx = 0; dx < w; dx++) {
-        this.occupiedCells.set(cellKey(x + dx, y + dy), id);
+        this.occupiedCells.set(planetCellKey(face, x + dx, y + dy), id);
       }
     }
     return entity;
@@ -253,7 +263,7 @@ export class SimEngine {
       const [w, h] = def.footprint;
       for (let dy = 0; dy < h; dy++) {
         for (let dx = 0; dx < w; dx++) {
-          this.occupiedCells.delete(cellKey(entity.x + dx, entity.y + dy));
+          this.occupiedCells.delete(planetCellKey(entity.face, entity.x + dx, entity.y + dy));
         }
       }
     }
@@ -274,6 +284,7 @@ export class SimEngine {
 
   private spawnRobotInternal(
     defId: string,
+    face: PlanetFace,
     x: number,
     y: number,
     ownerId: string,
@@ -282,6 +293,7 @@ export class SimEngine {
     const robot: RobotEntity = {
       id,
       defId,
+      face,
       x,
       y,
       heading: 0,
@@ -305,7 +317,6 @@ export class SimEngine {
     return this.speed;
   }
 
-  /** Test/debug helper for verifying survival edge cases (e.g. helmet failure or resource depletion). */
   getColonistMutable(id: number): ColonistEntity | undefined {
     return this.colonists.get(id);
   }
@@ -324,6 +335,7 @@ export class SimEngine {
     const inputs = [...this.buildings.values()].map((b) => ({
       id: b.id,
       def: this.data.buildingsById.get(b.defId)!,
+      face: b.face,
       x: b.x,
       y: b.y,
       level: b.level,
@@ -380,17 +392,17 @@ export class SimEngine {
           return { ok: false, reason: "unknown_or_unbuildable_building" };
         }
         const [w, h] = def.footprint;
-        if (!isFootprintInBounds(intent.x, intent.y, w, h)) {
+        if (!isPlanetFootprintInBounds(intent.face, intent.x, intent.y, w, h)) {
           return { ok: false, reason: "out_of_bounds" };
         }
         for (let dy = 0; dy < h; dy++) {
           for (let dx = 0; dx < w; dx++) {
             const cx = intent.x + dx;
             const cy = intent.y + dy;
-            if (this.occupiedCells.has(cellKey(cx, cy))) {
+            if (this.occupiedCells.has(planetCellKey(intent.face, cx, cy))) {
               return { ok: false, reason: "cell_occupied" };
             }
-            if (def.requiredBiomes && !def.requiredBiomes.includes(getBiomeAt(this.terrain, cx, cy))) {
+            if (def.requiredBiomes && !def.requiredBiomes.includes(getBiomeAt(this.terrain, intent.face, cx, cy))) {
               return { ok: false, reason: "invalid_biome" };
             }
           }
@@ -405,7 +417,7 @@ export class SimEngine {
           const id = resKey as ResourceId;
           this.resources[id] = Number(((this.resources[id] ?? 0) - (amount ?? 0)).toFixed(4));
         }
-        const created = this.placeBuildingInternal(def.id, intent.x, intent.y, playerId);
+        const created = this.placeBuildingInternal(def.id, intent.face, intent.x, intent.y, playerId);
         this.lastUndoByPlayer.set(playerId, {
           kind: "build",
           entityId: created.id,
@@ -525,8 +537,10 @@ export class SimEngine {
         const bayDef = this.data.buildingsById.get(bay.defId)!;
         const blocked = new Set<number>(this.occupiedCells.keys());
         const spawnCell = findNearestAdjacentCell(
+          bay.face,
           bay.x,
           bay.y,
+          bay.face,
           bay.x,
           bay.y,
           bayDef.footprint[0],
@@ -540,7 +554,7 @@ export class SimEngine {
           this.resources[id] = Number(((this.resources[id] ?? 0) - (amt ?? 0)).toFixed(4));
         }
 
-        this.spawnRobotInternal(rDef.id, spawnCell.x, spawnCell.y, playerId);
+        this.spawnRobotInternal(rDef.id, spawnCell.face, spawnCell.x, spawnCell.y, playerId);
         return { ok: true };
       }
       default:
@@ -606,13 +620,13 @@ export class SimEngine {
     }
   }
 
-  private findDepotTarget(fromX: number, fromY: number): BuildingEntity | null {
+  private findDepotTarget(fromFace: PlanetFace, fromX: number, fromY: number): BuildingEntity | null {
     let best: BuildingEntity | null = null;
     let bestDist = Infinity;
     for (const b of this.buildings.values()) {
       if (b.defId !== "storage_depot" && b.defId !== "hope_shuttle") continue;
-      const d = Math.hypot(b.x - fromX, b.y - fromY);
-      if (d < bestDist || (d === bestDist && best && b.id < best.id)) {
+      const d = planetSurfaceDistanceCells(fromFace, fromX + 0.5, fromY + 0.5, b.face, b.x + 0.5, b.y + 0.5);
+      if (d < bestDist - 1e-5 || (Math.abs(d - bestDist) <= 1e-5 && best && b.id < best.id)) {
         bestDist = d;
         best = b;
       }
@@ -631,12 +645,14 @@ export class SimEngine {
 
       if (r.state === "idle") {
         if (r.cargoResource && r.cargoAmount > 0.1) {
-          const depot = this.findDepotTarget(r.x, r.y);
+          const depot = this.findDepotTarget(r.face, r.x, r.y);
           if (depot) {
             const dDef = this.data.buildingsById.get(depot.defId)!;
             const adj = findNearestAdjacentCell(
+              r.face,
               r.x,
               r.y,
+              depot.face,
               depot.x,
               depot.y,
               dDef.footprint[0],
@@ -646,13 +662,12 @@ export class SimEngine {
             if (adj) {
               r.jobDestId = depot.id;
               r.state = "to_dropoff";
-              r.path = findGridPath(r.x, r.y, adj.x, adj.y, blocked);
+              r.path = findGridPath(r.face, r.x, r.y, adj.face, adj.x, adj.y, blocked);
             }
           }
           continue;
         }
 
-        // Priority-scored pickup from extractor/processor outputBuffer (>= 2 units)
         let bestSource: BuildingEntity | null = null;
         let bestRes: ResourceId | null = null;
         let bestScore = -Infinity;
@@ -664,7 +679,7 @@ export class SimEngine {
             if ((amt ?? 0) < 2) continue;
             const resId = resKey as ResourceId;
             const prio = this.logisticsPriorities[resId] ?? 2;
-            const dist = Math.hypot(b.x - r.x, b.y - r.y);
+            const dist = planetSurfaceDistanceCells(r.face, r.x + 0.5, r.y + 0.5, b.face, b.x + 0.5, b.y + 0.5);
             const score = prio * 100 + ((amt ?? 0) / cap) * 40 - dist;
             if (score > bestScore) {
               bestScore = score;
@@ -674,7 +689,6 @@ export class SimEngine {
           }
         }
 
-        // Secondary: feed an online processor missing input from global depot stock
         if (!bestSource) {
           let bestFeed: { depot: BuildingEntity; dest: BuildingEntity; resId: ResourceId; score: number } | null =
             null;
@@ -685,10 +699,17 @@ export class SimEngine {
             for (const [resKey] of Object.entries(bDef.inputsPerSol)) {
               const resId = resKey as ResourceId;
               const currentIn = b.inputBuffer[resId] ?? 0;
-              const depot = this.findDepotTarget(b.x, b.y);
+              const depot = this.findDepotTarget(b.face, b.x, b.y);
               if (currentIn < 10 && depot && depot.id !== b.id && (this.resources[resId] ?? 0) >= 4) {
                 const prio = this.logisticsPriorities[resId] ?? 2;
-                const dist = Math.hypot(depot.x - r.x, depot.y - r.y);
+                const dist = planetSurfaceDistanceCells(
+                  r.face,
+                  r.x + 0.5,
+                  r.y + 0.5,
+                  depot.face,
+                  depot.x + 0.5,
+                  depot.y + 0.5,
+                );
                 const score = prio * 100 - dist;
                 if (!bestFeed || score > bestFeed.score) {
                   bestFeed = { depot, dest: b, resId, score };
@@ -699,8 +720,10 @@ export class SimEngine {
           if (bestFeed) {
             const dDef = this.data.buildingsById.get(bestFeed.depot.defId)!;
             const adj = findNearestAdjacentCell(
+              r.face,
               r.x,
               r.y,
+              bestFeed.depot.face,
               bestFeed.depot.x,
               bestFeed.depot.y,
               dDef.footprint[0],
@@ -712,7 +735,7 @@ export class SimEngine {
               r.jobDestId = bestFeed.dest.id;
               r.cargoResource = bestFeed.resId;
               r.state = "to_pickup";
-              r.path = findGridPath(r.x, r.y, adj.x, adj.y, blocked);
+              r.path = findGridPath(r.face, r.x, r.y, adj.face, adj.x, adj.y, blocked);
             }
           }
           continue;
@@ -730,13 +753,15 @@ export class SimEngine {
             }
           }
           if (!dest) {
-            dest = this.findDepotTarget(bestSource.x, bestSource.y);
+            dest = this.findDepotTarget(bestSource.face, bestSource.x, bestSource.y);
           }
           if (dest) {
             const sDef = this.data.buildingsById.get(bestSource.defId)!;
             const adj = findNearestAdjacentCell(
+              r.face,
               r.x,
               r.y,
+              bestSource.face,
               bestSource.x,
               bestSource.y,
               sDef.footprint[0],
@@ -748,7 +773,7 @@ export class SimEngine {
               r.jobDestId = dest.id;
               r.cargoResource = bestRes;
               r.state = "to_pickup";
-              r.path = findGridPath(r.x, r.y, adj.x, adj.y, blocked);
+              r.path = findGridPath(r.face, r.x, r.y, adj.face, adj.x, adj.y, blocked);
             }
           }
         }
@@ -757,17 +782,22 @@ export class SimEngine {
       const stepDist = rDef.speedCellsPerSec / SIM_TICK_HZ;
       if (r.path.length > 0) {
         const nextNode = r.path[0]!;
-        const dx = nextNode.x - r.x;
-        const dy = nextNode.y - r.y;
-        const dist = Math.hypot(dx, dy);
-        if (dist <= stepDist) {
-          r.x = nextNode.x;
-          r.y = nextNode.y;
-          r.path.shift();
+        const moved = advanceAlongPlanetSurface(
+          r.face,
+          r.x,
+          r.y,
+          nextNode.face,
+          nextNode.x,
+          nextNode.y,
+          stepDist,
+        );
+        r.face = moved.face;
+        r.x = moved.x;
+        r.y = moved.y;
+        if (!moved.arrived) {
+          r.heading = moved.heading;
         } else {
-          r.x = Number((r.x + (dx / dist) * stepDist).toFixed(4));
-          r.y = Number((r.y + (dy / dist) * stepDist).toFixed(4));
-          r.heading = Number(Math.atan2(dy, dx).toFixed(3));
+          r.path.shift();
         }
       }
 
@@ -802,8 +832,10 @@ export class SimEngine {
 
         const dDef = this.data.buildingsById.get(dst.defId)!;
         const adj = findNearestAdjacentCell(
+          r.face,
           r.x,
           r.y,
+          dst.face,
           dst.x,
           dst.y,
           dDef.footprint[0],
@@ -812,7 +844,7 @@ export class SimEngine {
         );
         if (adj) {
           r.state = "to_dropoff";
-          r.path = findGridPath(r.x, r.y, adj.x, adj.y, blocked);
+          r.path = findGridPath(r.face, r.x, r.y, adj.face, adj.x, adj.y, blocked);
         } else {
           r.state = "idle";
         }
@@ -836,7 +868,6 @@ export class SimEngine {
     }
   }
 
-  /** Advances the simulation by exactly one deterministic 10 Hz tick. */
   step(): void {
     this.tick += 1;
     const ticksPerSol = WORLD_PRESETS[this.preset].ticksPerSol;
@@ -848,6 +879,7 @@ export class SimEngine {
     const staffableBuildings = [...this.buildings.values()].map((b) => ({
       id: b.id,
       def: this.data.buildingsById.get(b.defId)!,
+      face: b.face,
       x: b.x,
       y: b.y,
       online: b.online,
@@ -884,8 +916,10 @@ export class SimEngine {
         efficiency: c.alive ? colonistEfficiency(c.hp, c.mh) : 0,
         alive: c.alive,
         helmetOn: c.helmetOn,
+        face: c.face,
         x: c.x,
         y: c.y,
+        heading: c.heading,
         state: c.state,
         assignedBuildingId: c.assignedBuildingId,
         inShelterId: c.inShelterId,
@@ -901,6 +935,7 @@ export class SimEngine {
         return {
           id: b.id,
           defId: b.defId,
+          face: b.face,
           x: b.x,
           y: b.y,
           level: b.level,
@@ -920,6 +955,7 @@ export class SimEngine {
       .map((r) => ({
         id: r.id,
         defId: r.defId,
+        face: r.face,
         x: r.x,
         y: r.y,
         heading: r.heading,
@@ -982,6 +1018,7 @@ export class SimEngine {
         buildings: buildings.map((b) => ({
           id: b.id,
           defId: b.defId,
+          face: b.face,
           x: b.x,
           y: b.y,
           level: b.level,
@@ -993,6 +1030,7 @@ export class SimEngine {
         robots: robots.map((r) => ({
           id: r.id,
           defId: r.defId,
+          face: r.face,
           x: r.x,
           y: r.y,
           heading: r.heading,
@@ -1002,7 +1040,7 @@ export class SimEngine {
           cargoAmount: r.cargoAmount,
           jobSourceId: r.jobSourceId,
           jobDestId: r.jobDestId,
-          path: r.path.map((pt) => ({ x: pt.x, y: pt.y })),
+          path: r.path.map((pt) => ({ face: pt.face, x: pt.x, y: pt.y })),
         })),
         colonists: colonists.map((c) => ({
           id: c.id,
@@ -1013,8 +1051,10 @@ export class SimEngine {
           mh: c.mh,
           alive: c.alive,
           helmetOn: c.helmetOn,
+          face: c.face,
           x: c.x,
           y: c.y,
+          heading: c.heading,
           state: c.state,
           assignedBuildingId: c.assignedBuildingId,
           inShelterId: c.inShelterId,
@@ -1058,7 +1098,7 @@ export class SimEngine {
       const [w, h] = def.footprint;
       for (let dy = 0; dy < h; dy++) {
         for (let dx = 0; dx < w; dx++) {
-          engine.occupiedCells.set(cellKey(b.x + dx, b.y + dy), b.id);
+          engine.occupiedCells.set(planetCellKey(b.face, b.x + dx, b.y + dy), b.id);
         }
       }
     }
@@ -1066,11 +1106,10 @@ export class SimEngine {
     for (const r of save.world.robots) {
       engine.robots.set(r.id, {
         ...r,
-        path: r.path.map((pt) => ({ x: pt.x, y: pt.y })),
+        path: r.path.map((pt) => ({ face: pt.face, x: pt.x, y: pt.y })),
       });
     }
 
-    const center = Math.floor(GRID_SIZE_CELLS / 2);
     for (const c of save.world.colonists) {
       engine.colonists.set(c.id, {
         id: c.id,
@@ -1081,8 +1120,10 @@ export class SimEngine {
         mh: c.mh,
         alive: c.alive,
         helmetOn: c.helmetOn ?? true,
-        x: c.x ?? center,
-        y: c.y ?? center,
+        face: c.face,
+        x: c.x,
+        y: c.y,
+        heading: c.heading ?? 0,
         state: c.state ?? (c.alive ? "sheltered" : "dead"),
         assignedBuildingId: c.assignedBuildingId ?? null,
         inShelterId: c.inShelterId ?? null,
@@ -1094,7 +1135,6 @@ export class SimEngine {
     return engine;
   }
 
-  /** Deterministic SHA-256 hash of simulation state (independent of wall clock). */
   hashState(): string {
     const canonical = this.toSave("deterministic").world;
     return crypto.createHash("sha256").update(JSON.stringify(canonical)).digest("hex");

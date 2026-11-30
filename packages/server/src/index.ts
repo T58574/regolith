@@ -11,6 +11,7 @@ import {
   SIM_TICK_MS,
   SaveFileSchema,
   SaveSlotIdSchema,
+  type PlanetFace,
   type PlayerColor,
   type ServerMessage,
 } from "@marscolony/shared";
@@ -25,6 +26,7 @@ interface ConnectedPlayer {
   color: PlayerColor;
   isHost: boolean;
   reconnectToken: string;
+  cursorFace: PlanetFace | null;
   cursorX: number | null;
   cursorY: number | null;
   chatTimestamps: number[];
@@ -200,6 +202,7 @@ wss.on("connection", (ws) => {
     color: pickAvailableColor(),
     isHost,
     reconnectToken,
+    cursorFace: null,
     cursorX: null,
     cursorY: null,
     chatTimestamps: [],
@@ -269,6 +272,7 @@ wss.on("connection", (ws) => {
       }
 
       if (parsed.type === "cursor") {
+        player.cursorFace = parsed.face;
         player.cursorX = parsed.x;
         player.cursorY = parsed.y;
         return;
@@ -279,6 +283,7 @@ wss.on("connection", (ws) => {
           type: "world_ping",
           playerId: player.id,
           color: player.color,
+          face: parsed.face,
           x: parsed.x,
           y: parsed.y,
           tick: sim.getTick(),
@@ -373,6 +378,7 @@ setInterval(() => {
     name: p.name,
     color: p.color,
     isHost: p.isHost,
+    cursorFace: p.cursorFace,
     cursorX: p.cursorX,
     cursorY: p.cursorY,
   }));

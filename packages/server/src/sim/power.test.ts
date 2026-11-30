@@ -4,7 +4,7 @@ import { solvePowerGrid } from "./power.js";
 
 const data = loadGameData();
 
-describe("power grid solver", () => {
+describe("planetary power grid solver", () => {
   it("disconnects buildings outside standard cable radius and reconnects via cable junction", () => {
     const hope = data.buildingsById.get("hope_shuttle")!;
     const extractor = data.buildingsById.get("regolith_extractor")!;
@@ -12,8 +12,8 @@ describe("power grid solver", () => {
 
     const withoutJunction = solvePowerGrid(
       [
-        { id: 1, def: hope, x: 30, y: 30, level: 1, hp: hope.maxHp },
-        { id: 2, def: extractor, x: 45, y: 30, level: 1, hp: extractor.maxHp },
+        { id: 1, def: hope, face: 0, x: 20, y: 24, level: 1, hp: hope.maxHp },
+        { id: 2, def: extractor, face: 0, x: 35, y: 24, level: 1, hp: extractor.maxHp },
       ],
       true,
       100,
@@ -22,9 +22,9 @@ describe("power grid solver", () => {
 
     const withJunction = solvePowerGrid(
       [
-        { id: 1, def: hope, x: 30, y: 30, level: 1, hp: hope.maxHp },
-        { id: 2, def: junction, x: 38, y: 30, level: 1, hp: junction.maxHp },
-        { id: 3, def: extractor, x: 45, y: 30, level: 1, hp: extractor.maxHp },
+        { id: 1, def: hope, face: 0, x: 20, y: 24, level: 1, hp: hope.maxHp },
+        { id: 2, def: junction, face: 0, x: 28, y: 24, level: 1, hp: junction.maxHp },
+        { id: 3, def: extractor, face: 0, x: 35, y: 24, level: 1, hp: extractor.maxHp },
       ],
       true,
       100,
@@ -33,14 +33,30 @@ describe("power grid solver", () => {
     expect(withJunction.cables.length).toBeGreaterThanOrEqual(2);
   });
 
+  it("links power cables seamlessly across cube-face seams", () => {
+    const solar = data.buildingsById.get("solar_panel")!;
+    const extractor = data.buildingsById.get("regolith_extractor")!;
+    const crossFace = solvePowerGrid(
+      [
+        { id: 1, def: solar, face: 0, x: 46, y: 24, level: 1, hp: solar.maxHp },
+        { id: 2, def: extractor, face: 1, x: 1, y: 24, level: 1, hp: extractor.maxHp },
+      ],
+      true,
+      0,
+    );
+    expect(crossFace.nodes.get(2)?.connected).toBe(true);
+    expect(crossFace.cables[0]?.fromFace).toBe(0);
+    expect(crossFace.cables[0]?.toFace).toBe(1);
+  });
+
   it("drops solar output at night and computes brownout when batteries are empty", () => {
     const solar = data.buildingsById.get("solar_panel")!;
     const smelter = data.buildingsById.get("smelter")!;
 
     const day = solvePowerGrid(
       [
-        { id: 1, def: solar, x: 10, y: 10, level: 1, hp: solar.maxHp },
-        { id: 2, def: smelter, x: 12, y: 10, level: 1, hp: smelter.maxHp },
+        { id: 1, def: solar, face: 0, x: 10, y: 10, level: 1, hp: solar.maxHp },
+        { id: 2, def: smelter, face: 0, x: 12, y: 10, level: 1, hp: smelter.maxHp },
       ],
       true,
       0,
@@ -50,8 +66,8 @@ describe("power grid solver", () => {
 
     const night = solvePowerGrid(
       [
-        { id: 1, def: solar, x: 10, y: 10, level: 1, hp: solar.maxHp },
-        { id: 2, def: smelter, x: 12, y: 10, level: 1, hp: smelter.maxHp },
+        { id: 1, def: solar, face: 0, x: 10, y: 10, level: 1, hp: solar.maxHp },
+        { id: 2, def: smelter, face: 0, x: 12, y: 10, level: 1, hp: smelter.maxHp },
       ],
       false,
       0,

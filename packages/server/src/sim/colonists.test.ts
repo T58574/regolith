@@ -17,22 +17,22 @@ describe("Colonist survival, efficiency, and staffing", () => {
 
   it("kills a colonist instantly when outdoors without a helmet", () => {
     const sim = new SimEngine(data, 2049, "standard_lan");
-    // Place an unpressurized outdoor workplace far enough that a colonist must commute outside
     const built = sim.applyIntent("host-1", true, {
       type: "build",
       seq: 1,
       buildingId: "regolith_extractor",
-      x: 26,
-      y: 31,
+      face: 0,
+      x: 19,
+      y: 23,
     });
     expect(built.ok).toBe(true);
 
-    // Strip helmet from the engineer (first colonist) and move them outdoors
     const engineerSummary = sim.getSummary().colonists.find((c) => c.role === "engineer")!;
     const engineer = sim.getColonistMutable(engineerSummary.id)!;
     engineer.helmetOn = false;
-    engineer.x = 26;
-    engineer.y = 31;
+    engineer.face = 0;
+    engineer.x = 19;
+    engineer.y = 23;
     engineer.inShelterId = null;
 
     sim.step();
@@ -49,7 +49,6 @@ describe("Colonist survival, efficiency, and staffing", () => {
     const sim = new SimEngine(data, 2049, "standard_lan");
     sim.setResourceForTest("oxygen", 0);
 
-    // Run enough ticks for 100 HP to reach 0 at 18 HP/sol (standard_lan = 1200 ticks/sol -> ~6 sols = 7200 ticks)
     for (let i = 0; i < 8000; i++) {
       sim.step();
       if (sim.getSummary().colonyFailed) break;
@@ -70,8 +69,9 @@ describe("Colonist survival, efficiency, and staffing", () => {
       type: "build",
       seq: 1,
       buildingId: "regolith_extractor",
-      x: 28,
-      y: 31,
+      face: 0,
+      x: 20,
+      y: 23,
     });
     expect(built.ok).toBe(true);
 

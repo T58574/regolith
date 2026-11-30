@@ -12,13 +12,13 @@ function runScenario(seed: number): SimEngine {
       tick: 5,
       playerId: "host-1",
       isHost: true,
-      intent: { type: "build", seq: 1, buildingId: "solar_panel", x: 28, y: 31 },
+      intent: { type: "build", seq: 1, buildingId: "solar_panel", face: 0, x: 20, y: 23 },
     },
     {
       tick: 15,
       playerId: "guest-2",
       isHost: false,
-      intent: { type: "build", seq: 2, buildingId: "regolith_extractor", x: 29, y: 31 },
+      intent: { type: "build", seq: 2, buildingId: "regolith_extractor", face: 0, x: 21, y: 23 },
     },
     {
       tick: 40,
@@ -50,7 +50,7 @@ describe("SimEngine determinism, logistics, permissions & save round-trip", () =
     expect(a.hashState()).not.toBe(c.hashState());
   });
 
-  it("physically hauls extracted regolith via courier rovers with A*", () => {
+  it("physically hauls extracted regolith via courier rovers with spherical A*", () => {
     const sim = new SimEngine(data, 2049, "standard_lan");
     const initialRegolith = sim.getSummary().resources.regolith ?? 0;
 
@@ -58,8 +58,9 @@ describe("SimEngine determinism, logistics, permissions & save round-trip", () =
       type: "build",
       seq: 1,
       buildingId: "regolith_extractor",
-      x: 28,
-      y: 31,
+      face: 0,
+      x: 20,
+      y: 23,
     });
     expect(placed.ok).toBe(true);
 
@@ -71,7 +72,7 @@ describe("SimEngine determinism, logistics, permissions & save round-trip", () =
     expect(finalRegolith).toBeGreaterThan(initialRegolith);
   });
 
-  it("enforces host speed control, biome rules, upgrades, and demolition ownership", () => {
+  it("enforces host speed control, biome rules, polar ice build, upgrades, and demolition ownership", () => {
     const sim = new SimEngine(data, 2049);
 
     const guestSpeed = sim.applyIntent("guest-2", false, {
@@ -82,32 +83,46 @@ describe("SimEngine determinism, logistics, permissions & save round-trip", () =
     expect(guestSpeed.ok).toBe(false);
     expect(guestSpeed.reason).toBe("only_host_can_change_speed");
 
-    // Ice extractor on plains landing apron must fail biome check
+    // Ice extractor on equatorial landing plains must fail biome check
     const badBiome = sim.applyIntent("host-1", true, {
       type: "build",
       seq: 2,
       buildingId: "ice_extractor",
-      x: 29,
-      y: 31,
+      face: 0,
+      x: 21,
+      y: 23,
     });
     expect(badBiome.ok).toBe(false);
     expect(badBiome.reason).toBe("invalid_biome");
 
-    const buildOk = sim.applyIntent("host-1", true, {
+    // Ice extractor on North Polar Cap (face 4) succeeds!
+    const polarIceOk = sim.applyIntent("host-1", true, {
       type: "build",
       seq: 3,
+      buildingId: "ice_extractor",
+      face: 4,
+      x: 24,
+      y: 24,
+    });
+    expect(polarIceOk.ok).toBe(true);
+
+    const buildOk = sim.applyIntent("host-1", true, {
+      type: "build",
+      seq: 4,
       buildingId: "solar_panel",
-      x: 29,
-      y: 31,
+      face: 0,
+      x: 21,
+      y: 23,
     });
     expect(buildOk.ok).toBe(true);
 
     const overlap = sim.applyIntent("guest-2", false, {
       type: "build",
-      seq: 4,
+      seq: 5,
       buildingId: "solar_panel",
-      x: 29,
-      y: 31,
+      face: 0,
+      x: 21,
+      y: 23,
     });
     expect(overlap.ok).toBe(false);
     expect(overlap.reason).toBe("cell_occupied");
@@ -117,7 +132,7 @@ describe("SimEngine determinism, logistics, permissions & save round-trip", () =
 
     const upgOk = sim.applyIntent("host-1", true, {
       type: "upgrade",
-      seq: 5,
+      seq: 6,
       entityId: solar.id,
     });
     expect(upgOk.ok).toBe(true);
@@ -125,7 +140,7 @@ describe("SimEngine determinism, logistics, permissions & save round-trip", () =
 
     const forbiddenDemolish = sim.applyIntent("guest-2", false, {
       type: "demolish",
-      seq: 6,
+      seq: 7,
       entityId: solar.id,
     });
     expect(forbiddenDemolish.ok).toBe(false);
@@ -133,7 +148,7 @@ describe("SimEngine determinism, logistics, permissions & save round-trip", () =
 
     const hopeDemolish = sim.applyIntent("host-1", true, {
       type: "demolish",
-      seq: 7,
+      seq: 8,
       entityId: hope.id,
     });
     expect(hopeDemolish.ok).toBe(false);
@@ -141,7 +156,7 @@ describe("SimEngine determinism, logistics, permissions & save round-trip", () =
 
     const ownerDemolish = sim.applyIntent("host-1", true, {
       type: "demolish",
-      seq: 8,
+      seq: 9,
       entityId: solar.id,
     });
     expect(ownerDemolish.ok).toBe(true);
@@ -150,7 +165,6 @@ describe("SimEngine determinism, logistics, permissions & save round-trip", () =
   it("supports role reassignment, logistics priorities, robot crafting, and 1-level undo", () => {
     const sim = new SimEngine(data, 2049, "standard_lan");
 
-    // 1. Role reassignment
     const worker = sim.getSummary().colonists.find((c) => c.role === "worker")!;
     const roleOk = sim.applyIntent("host-1", true, {
       type: "assign_role",
@@ -161,7 +175,6 @@ describe("SimEngine determinism, logistics, permissions & save round-trip", () =
     expect(roleOk.ok).toBe(true);
     expect(sim.getSummary().colonists.find((c) => c.id === worker.id)?.role).toBe("engineer");
 
-    // 2. Logistics priorities
     const prioOk = sim.applyIntent("host-1", true, {
       type: "set_priorities",
       seq: 2,
@@ -171,7 +184,6 @@ describe("SimEngine determinism, logistics, permissions & save round-trip", () =
     expect(sim.getSummary().logisticsPriorities.regolith).toBe(5);
     expect(sim.getSummary().logisticsPriorities.oxygen).toBe(1);
 
-    // 3. Robot crafting: T1 rover works at Hope shuttle, T2 requires rover_bay, T3 requires robot_factory
     const beforeRobots = sim.getSummary().robots.length;
     const craftT2Fail = sim.applyIntent("host-1", true, {
       type: "craft_robot",
@@ -197,15 +209,15 @@ describe("SimEngine determinism, logistics, permissions & save round-trip", () =
     expect(craftT1Ok.ok).toBe(true);
     expect(sim.getSummary().robots.length).toBe(beforeRobots + 1);
 
-    // 4. 1-level undo for build & upgrade (with full refund)
     const ironBeforeBuild = sim.getSummary().resources.iron ?? 0;
     const siliconBeforeBuild = sim.getSummary().resources.silicon ?? 0;
     const built = sim.applyIntent("host-1", true, {
       type: "build",
       seq: 6,
       buildingId: "solar_panel",
-      x: 28,
-      y: 31,
+      face: 0,
+      x: 20,
+      y: 23,
     });
     expect(built.ok).toBe(true);
     expect(sim.getSummary().buildings.some((b) => b.defId === "solar_panel")).toBe(true);
@@ -216,18 +228,17 @@ describe("SimEngine determinism, logistics, permissions & save round-trip", () =
     expect(sim.getSummary().resources.iron).toBe(ironBeforeBuild);
     expect(sim.getSummary().resources.silicon).toBe(siliconBeforeBuild);
 
-    // Second undo must fail (1-level only)
     const undoEmpty = sim.applyIntent("host-1", true, { type: "undo", seq: 8 });
     expect(undoEmpty.ok).toBe(false);
     expect(undoEmpty.reason).toBe("nothing_to_undo");
 
-    // Upgrade + undo restores level 1 and refunds upgrade cost
     sim.applyIntent("host-1", true, {
       type: "build",
       seq: 9,
       buildingId: "solar_panel",
-      x: 28,
-      y: 31,
+      face: 0,
+      x: 20,
+      y: 23,
     });
     const solar = sim.getSummary().buildings.find((b) => b.defId === "solar_panel")!;
     const ironBeforeUpg = sim.getSummary().resources.iron ?? 0;

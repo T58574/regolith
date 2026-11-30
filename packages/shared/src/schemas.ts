@@ -1,5 +1,10 @@
 import { z } from "zod";
 import { PLAYER_COLORS, SAVE_SCHEMA_VERSION } from "./constants.js";
+import type { PlanetFace } from "./planet.js";
+
+export const PlanetFaceSchema = z
+  .union([z.literal(0), z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(5)])
+  .transform((v) => v as PlanetFace);
 
 export const ResourceIdSchema = z.enum([
   "regolith",
@@ -178,8 +183,10 @@ export const ColonistSnapshotSchema = z.object({
   efficiency: z.number().min(0).max(1.5),
   alive: z.boolean(),
   helmetOn: z.boolean(),
+  face: PlanetFaceSchema,
   x: z.number(),
   y: z.number(),
+  heading: z.number(),
   state: ColonistStateSchema,
   assignedBuildingId: z.number().int().positive().nullable(),
   inShelterId: z.number().int().positive().nullable(),
@@ -201,6 +208,7 @@ export type BuildingStatusReason = z.infer<typeof BuildingStatusReasonSchema>;
 export const BuildingSnapshotSchema = z.object({
   id: z.number().int().positive(),
   defId: z.string(),
+  face: PlanetFaceSchema,
   x: z.number().int(),
   y: z.number().int(),
   level: z.union([z.literal(1), z.literal(2), z.literal(3)]),
@@ -218,6 +226,7 @@ export type BuildingSnapshot = z.infer<typeof BuildingSnapshotSchema>;
 export const RobotSnapshotSchema = z.object({
   id: z.number().int().positive(),
   defId: z.string(),
+  face: PlanetFaceSchema,
   x: z.number(),
   y: z.number(),
   heading: z.number(),
@@ -229,8 +238,10 @@ export const RobotSnapshotSchema = z.object({
 export type RobotSnapshot = z.infer<typeof RobotSnapshotSchema>;
 
 export const PowerCableSegmentSchema = z.object({
+  fromFace: PlanetFaceSchema,
   fromX: z.number(),
   fromY: z.number(),
+  toFace: PlanetFaceSchema,
   toX: z.number(),
   toY: z.number(),
   lossPct: z.number().min(0).max(100),
@@ -281,6 +292,7 @@ export const ClientIntentSchema = z.discriminatedUnion("type", [
     type: z.literal("build"),
     seq: z.number().int().nonnegative(),
     buildingId: z.string().min(1),
+    face: PlanetFaceSchema,
     x: z.number().int(),
     y: z.number().int(),
     blueprint: z.boolean().optional(),
@@ -330,12 +342,14 @@ export const ClientIntentSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("cursor"),
     seq: z.number().int().nonnegative(),
+    face: PlanetFaceSchema,
     x: z.number().int(),
     y: z.number().int(),
   }),
   z.object({
     type: z.literal("ping_world"),
     seq: z.number().int().nonnegative(),
+    face: PlanetFaceSchema,
     x: z.number().int(),
     y: z.number().int(),
   }),
@@ -374,6 +388,7 @@ export const PlayerHudInfoSchema = z.object({
   name: z.string(),
   color: z.enum(PLAYER_COLORS),
   isHost: z.boolean(),
+  cursorFace: PlanetFaceSchema.nullable(),
   cursorX: z.number().int().nullable(),
   cursorY: z.number().int().nullable(),
 });
@@ -418,6 +433,7 @@ export const ServerMessageSchema = z.discriminatedUnion("type", [
     type: z.literal("world_ping"),
     playerId: z.string(),
     color: z.enum(PLAYER_COLORS),
+    face: PlanetFaceSchema,
     x: z.number().int(),
     y: z.number().int(),
     tick: z.number().int().nonnegative(),
@@ -451,6 +467,7 @@ export const SaveFileSchema = z.object({
       z.object({
         id: z.number().int().positive(),
         defId: z.string(),
+        face: PlanetFaceSchema,
         x: z.number().int(),
         y: z.number().int(),
         level: z.union([z.literal(1), z.literal(2), z.literal(3)]),
@@ -464,6 +481,7 @@ export const SaveFileSchema = z.object({
       z.object({
         id: z.number().int().positive(),
         defId: z.string(),
+        face: PlanetFaceSchema,
         x: z.number(),
         y: z.number(),
         heading: z.number(),
@@ -473,7 +491,7 @@ export const SaveFileSchema = z.object({
         cargoAmount: z.number().nonnegative(),
         jobSourceId: z.number().int().positive().nullable(),
         jobDestId: z.number().int().positive().nullable(),
-        path: z.array(z.object({ x: z.number().int(), y: z.number().int() })),
+        path: z.array(z.object({ face: PlanetFaceSchema, x: z.number().int(), y: z.number().int() })),
       }),
     ),
     colonists: z.array(
@@ -486,8 +504,10 @@ export const SaveFileSchema = z.object({
         mh: z.number().min(0).max(100),
         alive: z.boolean(),
         helmetOn: z.boolean().optional(),
-        x: z.number().optional(),
-        y: z.number().optional(),
+        face: PlanetFaceSchema,
+        x: z.number(),
+        y: z.number(),
+        heading: z.number().optional(),
         state: ColonistStateSchema.optional(),
         assignedBuildingId: z.number().int().positive().nullable().optional(),
         inShelterId: z.number().int().positive().nullable().optional(),

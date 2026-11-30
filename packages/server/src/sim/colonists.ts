@@ -1,8 +1,11 @@
 import {
   SIM_TICK_HZ,
+  advanceAlongPlanetSurface,
+  planetSurfaceDistanceCells,
   type BuildingDef,
   type ColonistRole,
   type ColonistState,
+  type PlanetFace,
   type ResourceId,
 } from "@marscolony/shared";
 
@@ -15,8 +18,10 @@ export interface ColonistEntity {
   mh: number;
   alive: boolean;
   helmetOn: boolean;
+  face: PlanetFace;
   x: number;
   y: number;
+  heading: number;
   state: ColonistState;
   assignedBuildingId: number | null;
   inShelterId: number | null;
@@ -26,6 +31,7 @@ export interface ColonistEntity {
 export interface StaffableBuilding {
   id: number;
   def: BuildingDef;
+  face: PlanetFace;
   x: number;
   y: number;
   online: boolean;
@@ -61,7 +67,6 @@ function buildingCenter(b: StaffableBuilding): [number, number] {
 }
 
 export interface ColonistStepOutput {
-  /** Building ID -> staffing efficiency multiplier (0..1.4) for buildings with crewSlots > 0. */
   staffingMultiplier: Map<number, number>;
   housingCapacity: number;
   aliveCount: number;
@@ -69,12 +74,6 @@ export interface ColonistStepOutput {
 
 const COLONIST_WALK_CELLS_PER_SEC = 1.4;
 
-/**
- * Deterministic colonist step:
- * - Instant depressurization check (no helmet outdoors -> immediate death).
- * - Resource consumption (O2, water, food) + HP/MH updates + medic recovery.
- * - Role-aware staffing assignment and smooth movement between shelter and workplace.
- */
 export function stepColonists(
   colonists: ColonistEntity[],
   buildings: StaffableBuilding[],
@@ -91,12 +90,10 @@ export function stepColonists(
   );
   const housingCapacity = shelters.reduce((sum, s) => sum + (s.def.housingCapacity ?? 0), 0);
 
-  // Check if an online medical bay exists for enhanced HP/MH recovery
   const hasMedicalBay = sortedBuildings.some((b) => b.online && b.def.id === "medical_bay");
   const hasAliveMedic = sortedColonists.some((c) => c.alive && c.role === "medic");
   const medBonus = hasMedicalBay && hasAliveMedic ? 2.5 : 1;
 
-  // 1. Assign alive colonists to online buildings that require crew slots
   const assignedByBuilding = new Map<number, ColonistEntity[]>();
   const staffable = sortedBuildings.filter((b) => b.online && b.def.crewSlots > 0);
   const usedColonists = new Set<number>();
@@ -116,7 +113,7 @@ export function stepColonists(
     assignedByBuilding.set(b.id, list);
   }
 
-  // Pass B: fill remaining slots with workers or unassigned colonists
+  // Pass B: fill remaining slots with any unassigned alive colonist
   for (const b of staffable) {
     const list = assignedByBuilding.get(b.id) ?? [];
     for (const c of sortedColonists) {
@@ -136,7 +133,6 @@ export function stepColonists(
     }
   }
 
-  // 2. Move colonists and evaluate survival needs
   const aliveColonists = sortedColonists.filter((c) => c.alive);
   const overcrowded = aliveColonists.length > housingCapacity;
   const stepMove = COLONIST_WALK_CELLS_PER_SEC / SIM_TICK_HZ;
@@ -151,13 +147,12 @@ export function stepColonists(
       continue;
     }
 
-    // Determine target position (workplace during shift, or nearest pressurized shelter)
     const assigned = c.assignedBuildingId ? buildingById.get(c.assignedBuildingId) ?? null : null;
     let nearestShelter: StaffableBuilding | null = null;
     let bestShelterDist = Infinity;
     for (const s of shelters) {
       const [sx, sy] = buildingCenter(s);
-      const d = Math.hypot(sx - c.x, sy - c.y);
+      const d = planetSurfaceDistanceCells(c.face, c.x + 0.5, c.y + 0.5, s.face, sx, sy);
       if (d < bestShelterDist) {
         bestShelterDist = d;
         nearestShelter = s;
@@ -169,18 +164,28 @@ export function stepColonists(
 
     if (goalBuilding) {
       const [gx, gy] = buildingCenter(goalBuilding);
-      const dx = gx - c.x;
-      const dy = gy - c.y;
-      const dist = Math.hypot(dx, dy);
+      const dist = planetSurfaceDistanceCells(c.face, c.x + 0.5, c.y + 0.5, goalBuilding.face, gx, gy);
 
       if (dist <= 1.2) {
-        c.x = Number(gx.toFixed(3));
-        c.y = Number(gy.toFixed(3));
+        c.face = goalBuilding.face;
+        c.x = Number((gx - 0.5).toFixed(3));
+        c.y = Number((gy - 0.5).toFixed(3));
         c.inShelterId = goalBuilding.def.pressurized ? goalBuilding.id : null;
         c.state = workingTarget ? "working" : "sheltered";
       } else {
-        c.x = Number((c.x + (dx / dist) * stepMove).toFixed(3));
-        c.y = Number((c.y + (dy / dist) * stepMove).toFixed(3));
+        const moved = advanceAlongPlanetSurface(
+          c.face,
+          c.x,
+          c.y,
+          goalBuilding.face,
+          gx - 0.5,
+          gy - 0.5,
+          stepMove,
+        );
+        c.face = moved.face;
+        c.x = Number(moved.x.toFixed(3));
+        c.y = Number(moved.y.toFixed(3));
+        c.heading = moved.heading;
         c.inShelterId = null;
         c.state = "commuting";
       }
@@ -199,7 +204,6 @@ export function stepColonists(
       continue;
     }
 
-    // Consume O2, water, food
     let hasO2 = false;
     if ((resources.oxygen ?? 0) >= perTickNeed) {
       resources.oxygen = Number((resources.oxygen - perTickNeed).toFixed(4));
@@ -268,7 +272,6 @@ export function stepColonists(
     aliveCount++;
   }
 
-  // 3. Compute effective staffing efficiency multiplier per crewed building
   const staffingMultiplier = new Map<number, number>();
   for (const b of staffable) {
     const crew = assignedByBuilding.get(b.id) ?? [];

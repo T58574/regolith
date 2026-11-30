@@ -1,7 +1,7 @@
 :root {
   color-scheme: dark;
   --bg: #080b10;
-  --panel: rgba(11, 16, 23, 0.9);
+  --panel: rgba(11, 16, 23, 0.92);
   --panel-solid: #0c1118;
   --panel-elevated: #121a24;
   --panel-inset: #070a0f;
@@ -69,7 +69,7 @@ select:focus-visible {
   height: 100%;
 }
 
-/* ── Top Mission Telemetry Bar ─────────────────────────────── */
+/* Top Mission Telemetry Bar */
 
 .top-hud {
   min-height: 44px;
@@ -77,17 +77,18 @@ select:focus-visible {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
   background: var(--panel-solid);
   border-bottom: 1px solid var(--border);
-  z-index: 10;
+  z-index: 20;
   flex-wrap: wrap;
 }
 
 .hud-group {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
+  flex-wrap: wrap;
 }
 
 .hud-resources {
@@ -147,7 +148,7 @@ select:focus-visible {
 
 .res-chip {
   display: inline-flex;
-  align-items: baseline;
+  align-items: center;
   gap: 5px;
   padding: 3px 7px;
   border-radius: var(--radius);
@@ -156,13 +157,12 @@ select:focus-visible {
   font-size: 11px;
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
+  cursor: default;
+  transition: border-color 120ms ease;
 }
 
-.res-name {
-  color: var(--muted);
-  font-size: 10px;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+.res-chip:hover {
+  border-color: var(--border-strong);
 }
 
 .res-val {
@@ -174,7 +174,7 @@ select:focus-visible {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 4px 9px;
+  padding: 4px 8px;
   font-size: 11px;
   font-family: var(--font-mono);
   font-weight: 500;
@@ -185,6 +185,7 @@ select:focus-visible {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   cursor: pointer;
+  text-decoration: none;
   transition: border-color 120ms ease, background-color 120ms ease;
 }
 
@@ -216,30 +217,86 @@ select:focus-visible {
   background: rgba(127, 29, 29, 0.35);
 }
 
-/* ── Main Workspace & Viewport ─────────────────────────────── */
+/* Main Workspace & Spherical Planet Viewport */
 
 .workspace-row {
   display: flex;
   flex: 1;
   min-height: 0;
+  position: relative;
 }
 
 .viewport {
   position: relative;
   flex: 1;
   min-width: 0;
+  min-height: 0;
+  overflow: hidden;
 }
 
+.world-viewport,
 .canvas-stage {
   width: 100%;
   height: 100%;
 }
 
-.controls-hint {
+/* Planetary Orbital Nav + Controls Hint */
+
+.top-left-stack {
   position: absolute;
   top: 10px;
   left: 12px;
-  padding: 4px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  z-index: 10;
+  pointer-events: none;
+}
+
+.planet-nav-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  background: var(--panel);
+  backdrop-filter: blur(8px);
+  border: 1px solid var(--border);
+  border-left: 2px solid var(--accent);
+  border-radius: var(--radius);
+  pointer-events: auto;
+  width: fit-content;
+}
+
+.planet-coord {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  color: var(--text);
+}
+
+.coord-sep {
+  color: var(--dim);
+}
+
+.coord-face {
+  color: var(--muted);
+}
+
+.coord-orbit {
+  color: var(--cyan);
+  font-weight: 600;
+}
+
+.nav-home-btn {
+  padding: 2px 7px;
+  font-size: 10px;
+}
+
+.controls-hint {
+  padding: 3px 8px;
   background: var(--panel);
   backdrop-filter: blur(8px);
   border: 1px solid var(--border);
@@ -248,12 +305,12 @@ select:focus-visible {
   font-size: 10px;
   letter-spacing: 0.03em;
   color: var(--muted);
-  pointer-events: none;
+  width: fit-content;
 }
 
 .colony-failed-banner {
   position: absolute;
-  top: 44px;
+  top: 52px;
   left: 50%;
   transform: translateX(-50%);
   padding: 10px 16px;
@@ -270,15 +327,211 @@ select:focus-visible {
   z-index: 30;
 }
 
-/* ── Right Operations Drawer ───────────────────────────────── */
+/* Bottom Build Dock (3D Isometric Model Previews) */
+
+.build-dock {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: var(--panel);
+  backdrop-filter: blur(10px);
+  border-top: 2px solid var(--accent);
+  display: flex;
+  flex-direction: column;
+  z-index: 15;
+}
+
+.build-dock-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 12px;
+  background: var(--panel-inset);
+  border-bottom: 1px solid var(--border);
+}
+
+.dock-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--text);
+  margin-right: 4px;
+}
+
+.build-dock-strip {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  padding: 8px 12px 10px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+}
+
+.dock-card {
+  flex: 0 0 156px;
+  text-align: left;
+  padding: 6px;
+  background: var(--panel-elevated);
+  border: 1px solid var(--border);
+  border-bottom: 2px solid var(--border-strong);
+  border-radius: var(--radius);
+  color: var(--text);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  transition: border-color 120ms ease, background-color 120ms ease, transform 100ms ease;
+}
+
+.dock-card:hover {
+  border-color: var(--border-strong);
+  border-bottom-color: var(--accent);
+  background: #17212e;
+  transform: translateY(-1px);
+}
+
+.dock-card.active {
+  border-color: var(--cyan);
+  border-bottom: 2px solid var(--cyan);
+  background: #122436;
+}
+
+.dock-preview {
+  position: relative;
+  width: 100%;
+  height: 82px;
+  background:
+    radial-gradient(circle at 50% 62%, rgba(224, 108, 58, 0.14), rgba(7, 10, 15, 0.96) 76%),
+    var(--panel-inset);
+  border: 1px solid var(--border);
+  border-radius: 1px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.dock-preview img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  user-select: none;
+  pointer-events: none;
+}
+
+.dock-preview-placeholder {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--dim);
+}
+
+.dock-badge-tl,
+.dock-badge-tr {
+  position: absolute;
+  top: 3px;
+  padding: 1px 4px;
+  background: rgba(7, 10, 15, 0.82);
+  border: 1px solid var(--border);
+  border-radius: 1px;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 9px;
+  color: var(--muted);
+}
+
+.dock-badge-tl {
+  left: 3px;
+}
+
+.dock-badge-tr {
+  right: 3px;
+}
+
+.dock-badge-tr.pos {
+  color: #4ade80;
+  border-color: rgba(74, 222, 128, 0.35);
+}
+
+.dock-badge-tr.neg {
+  color: #fbbf24;
+  border-color: rgba(251, 191, 36, 0.3);
+}
+
+.dock-card-name {
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text);
+}
+
+.dock-card-costs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+}
+
+/* Selected Building Floating Inspector */
+
+.inspector-float {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: 44px;
+  max-width: calc(100% - 24px);
+  padding: 7px 12px;
+  background: var(--panel);
+  backdrop-filter: blur(10px);
+  border: 1px solid var(--border-strong);
+  border-left: 3px solid var(--cyan);
+  border-radius: var(--radius);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  z-index: 16;
+}
+
+.inspector-float.dock-open {
+  bottom: 204px;
+}
+
+.inspector-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  flex-wrap: wrap;
+}
+
+.inspector-meta strong {
+  font-family: var(--font-mono);
+  font-weight: 700;
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+/* Right Collapsible Drawer (Crew / Robots) */
 
 .right-drawer {
-  width: 304px;
+  width: 312px;
   background: var(--panel-solid);
   border-left: 1px solid var(--border);
   display: flex;
   flex-direction: column;
   min-height: 0;
+  z-index: 18;
 }
 
 .drawer-header {
@@ -304,7 +557,7 @@ select:focus-visible {
 
 .drawer-tab {
   flex: 1;
-  padding: 7px 6px;
+  padding: 8px 6px;
   font-family: var(--font-mono);
   font-size: 10px;
   font-weight: 600;
@@ -322,10 +575,6 @@ select:focus-visible {
   gap: 5px;
 }
 
-.drawer-tab:last-child {
-  border-right: none;
-}
-
 .drawer-tab:hover {
   color: var(--text);
   background: var(--panel-elevated);
@@ -337,14 +586,20 @@ select:focus-visible {
   border-bottom-color: var(--cyan);
 }
 
-.drawer-subheader {
-  padding: 7px 10px;
-  border-bottom: 1px solid var(--border);
-  display: flex;
+.drawer-close-btn {
+  padding: 0 10px;
+  background: transparent;
+  border: none;
+  color: var(--muted);
+  cursor: pointer;
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  background: var(--panel-inset);
+  justify-content: center;
+}
+
+.drawer-close-btn:hover {
+  color: var(--text);
+  background: var(--panel-elevated);
 }
 
 .tier-tabs {
@@ -390,33 +645,6 @@ select:focus-visible {
   gap: 6px;
 }
 
-.build-card {
-  text-align: left;
-  padding: 8px 10px;
-  background: var(--panel-elevated);
-  border: 1px solid var(--border);
-  border-left: 2px solid var(--border-strong);
-  border-radius: var(--radius);
-  color: var(--text);
-  cursor: pointer;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  transition: border-color 120ms ease, background-color 120ms ease;
-}
-
-.build-card:hover {
-  border-color: var(--border-strong);
-  border-left-color: var(--accent);
-  background: #16202c;
-}
-
-.build-card.active {
-  border-color: var(--cyan);
-  border-left: 3px solid var(--cyan);
-  background: #132232;
-}
-
 .build-card-top {
   display: flex;
   justify-content: space-between;
@@ -444,24 +672,36 @@ select:focus-visible {
 }
 
 .cost-pill {
-  padding: 2px 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 5px;
   border-radius: var(--radius);
   background: var(--panel-inset);
   border: 1px solid var(--border);
   font-size: 10px;
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
-  color: var(--muted);
+  color: var(--text);
+}
+
+.cost-pill.short {
+  border-color: rgba(239, 68, 68, 0.45);
+  color: #fca5a5;
+  background: rgba(127, 29, 29, 0.2);
 }
 
 .build-biome {
-  font-size: 10px;
+  font-size: 9px;
   font-family: var(--font-mono);
   color: var(--cyan);
   letter-spacing: 0.02em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-/* ── Colonists, Robotics & Priorities ──────────────────────── */
+/* Colonists, Robotics & Priorities */
 
 .section-label {
   font-family: var(--font-mono);
@@ -482,6 +722,10 @@ select:focus-visible {
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+
+.entity-card.dead {
+  opacity: 0.55;
 }
 
 .entity-controls {
@@ -560,34 +804,16 @@ select:focus-visible {
   font-size: 11px;
 }
 
-/* ── Bottom Engineering Inspector ──────────────────────────── */
-
-.bottom-bar {
-  min-height: 46px;
-  padding: 6px 14px;
-  background: var(--panel-solid);
-  border-top: 1px solid var(--border);
-  display: flex;
+.priority-res-label {
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
+  gap: 6px;
 }
 
-.inspector-meta {
-  display: flex;
+.cargo-line {
+  display: inline-flex;
   align-items: center;
-  gap: 10px;
-  font-size: 12px;
-  flex-wrap: wrap;
-}
-
-.inspector-meta strong {
-  font-family: var(--font-mono);
-  font-weight: 700;
-  font-size: 12px;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  gap: 5px;
 }
 
 .muted {
@@ -597,14 +823,14 @@ select:focus-visible {
   font-size: 11px;
 }
 
-/* ── Telemetry Overlay (F9) ────────────────────────────────── */
+/* Telemetry Overlay (F9) — top-left under nav bar */
 
 .telemetry-card {
   position: absolute;
   left: 12px;
-  bottom: 12px;
-  min-width: 240px;
-  padding: 10px 12px;
+  top: 72px;
+  min-width: 244px;
+  padding: 9px 11px;
   background: var(--panel);
   backdrop-filter: blur(10px);
   border: 1px solid var(--border);
@@ -613,6 +839,7 @@ select:focus-visible {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
   font-size: 11px;
+  z-index: 10;
 }
 
 .telemetry-title {
@@ -657,12 +884,12 @@ select:focus-visible {
   font-size: 11px;
 }
 
-/* ── Notifications & Comms Log ─────────────────────────────── */
+/* Notifications & Comms Log */
 
 .toast-stack {
   position: absolute;
-  left: 12px;
-  top: 42px;
+  right: 12px;
+  top: 10px;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -687,21 +914,27 @@ select:focus-visible {
 
 .chat-box {
   position: absolute;
-  right: 12px;
-  bottom: 12px;
-  width: 276px;
+  left: 12px;
+  bottom: 44px;
+  width: 268px;
   background: var(--panel);
   backdrop-filter: blur(10px);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  padding: 8px;
+  padding: 7px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 5px;
+  z-index: 12;
+  transition: bottom 120ms ease;
+}
+
+.chat-box.dock-open {
+  bottom: 204px;
 }
 
 .chat-log {
-  max-height: 110px;
+  max-height: 92px;
   overflow-y: auto;
   font-size: 11px;
   display: flex;
@@ -735,7 +968,7 @@ select:focus-visible {
   font-size: 11px;
 }
 
-/* ── Saves Modal ───────────────────────────────────────────── */
+/* Saves Modal */
 
 .modal-backdrop {
   position: fixed;
@@ -801,12 +1034,11 @@ select:focus-visible {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  font-family: var(--font-mono);
-  font-size: 11px;
 }
 
 .save-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 5px;
+  margin-top: 2px;
 }

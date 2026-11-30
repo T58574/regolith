@@ -1,5 +1,15 @@
-import { useEffect, useState, type ChangeEvent, type FormEvent, type ReactElement } from "react";
 import {
+  useEffect,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type FormEvent,
+  type ReactElement,
+  type WheelEvent,
+} from "react";
+import {
+  CHUNKS_PER_AXIS,
+  PLANET_FACES,
   ServerMessageSchema,
   type ColonistRole,
   type ResourceId,
@@ -10,7 +20,12 @@ import { WorldViewport } from "./components/WorldViewport.js";
 import {
   IconArrowUp,
   IconBolt,
+  IconChevronDown,
+  IconChevronUp,
+  IconClose,
+  IconGlobe,
   IconHammer,
+  IconHome,
   IconMoon,
   IconNetwork,
   IconPulse,
@@ -20,11 +35,14 @@ import {
   IconTrash,
   IconUndo,
   IconUsers,
+  ResourceIcon,
 } from "./components/Icons.js";
 import { BUILDINGS, BUILDINGS_BY_ID, ROBOTS } from "./gameData.js";
 import { translate } from "./i18n.js";
 import { useColonyStore } from "./store.js";
+import { renderAllBuildingThumbnails } from "./voxel/previewRenderer.js";
 
+const TOTAL_PLANET_CHUNKS = PLANET_FACES * CHUNKS_PER_AXIS * CHUNKS_PER_AXIS;
 const SPEEDS: SpeedMultiplier[] = [0, 1, 2, 4];
 const HUD_RESOURCES: ResourceId[] = [
   "oxygen",
@@ -34,7 +52,9 @@ const HUD_RESOURCES: ResourceId[] = [
   "ice",
   "iron",
   "silicon",
+  "aluminum",
   "electronics",
+  "fuel",
 ];
 const PRIORITY_RESOURCES: ResourceId[] = [
   "oxygen",
@@ -49,6 +69,12 @@ const PRIORITY_RESOURCES: ResourceId[] = [
 ];
 const ROLES: ColonistRole[] = ["botanist", "engineer", "scientist", "medic", "pilot", "worker"];
 
+function formatLatLon(latDeg: number, lonDeg: number): string {
+  const latStr = `${Math.abs(latDeg).toFixed(1)}${latDeg >= 0 ? "N" : "S"}`;
+  const lonStr = `${Math.abs(lonDeg).toFixed(1)}${lonDeg >= 0 ? "E" : "W"}`;
+  return `${latStr} · ${lonStr}`;
+}
+
 export function App(): ReactElement {
   const connected = useColonyStore((s) => s.connected);
   const isHost = useColonyStore((s) => s.isHost);
@@ -62,28 +88,43 @@ export function App(): ReactElement {
   const triangles = useColonyStore((s) => s.triangles);
   const showTelemetry = useColonyStore((s) => s.showTelemetry);
   const showGridOverlay = useColonyStore((s) => s.showGridOverlay);
-  const showBuildDrawer = useColonyStore((s) => s.showBuildDrawer);
-  const drawerTab = useColonyStore((s) => s.drawerTab);
+  const showBuildDock = useColonyStore((s) => s.showBuildDock);
+  const sidePanel = useColonyStore((s) => s.sidePanel);
   const showSavesModal = useColonyStore((s) => s.showSavesModal);
   const locale = useColonyStore((s) => s.locale);
   const buildModeDefId = useColonyStore((s) => s.buildModeDefId);
   const selectedBuildingId = useColonyStore((s) => s.selectedBuildingId);
+  const cameraGeo = useColonyStore((s) => s.cameraGeo);
   const chatMessages = useColonyStore((s) => s.chatMessages);
   const toasts = useColonyStore((s) => s.toasts);
   const sendIntent = useColonyStore((s) => s.sendIntent);
   const captureThumbnail = useColonyStore((s) => s.captureThumbnail);
+  const jumpToLanding = useColonyStore((s) => s.jumpToLanding);
 
   const setLocale = useColonyStore((s) => s.setLocale);
   const toggleTelemetry = useColonyStore((s) => s.toggleTelemetry);
   const toggleGridOverlay = useColonyStore((s) => s.toggleGridOverlay);
-  const setDrawerTab = useColonyStore((s) => s.setDrawerTab);
+  const toggleBuildDock = useColonyStore((s) => s.toggleBuildDock);
+  const toggleSidePanel = useColonyStore((s) => s.toggleSidePanel);
+  const setSidePanel = useColonyStore((s) => s.setSidePanel);
   const setShowSavesModal = useColonyStore((s) => s.setShowSavesModal);
   const setBuildModeDefId = useColonyStore((s) => s.setBuildModeDefId);
 
   const [tierFilter, setTierFilter] = useState<number>(1);
   const [chatInput, setChatInput] = useState("");
+  const [thumbnails, setThumbnails] = useState<Map<string, string>>(() => new Map());
+  const dockScrollRef = useRef<HTMLDivElement | null>(null);
 
   const t = (key: string) => translate(locale, key);
+
+  // Batch-render isometric 3D previews for every building model once after mount
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      const rendered = renderAllBuildingThumbnails(BUILDINGS);
+      setThumbnails(new Map(rendered));
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, []);
 
   useEffect(() => {
     const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
@@ -144,7 +185,7 @@ export function App(): ReactElement {
               tick: msg.tick,
             });
           } else if (msg.type === "world_ping") {
-            st.pushPing({ color: msg.color, x: msg.x, y: msg.y });
+            st.pushPing({ color: msg.color, face: msg.face, x: msg.x, y: msg.y });
           }
         } catch {
           // Ignore invalid messages
@@ -176,15 +217,18 @@ export function App(): ReactElement {
         e.preventDefault();
         st.toggleGridOverlay();
       } else if (e.code === "KeyB") {
-        st.setDrawerTab("build");
+        st.toggleBuildDock();
       } else if (e.code === "KeyC") {
-        st.setDrawerTab("crew");
+        st.toggleSidePanel("crew");
       } else if (e.code === "KeyR") {
-        st.setDrawerTab("robots");
+        st.toggleSidePanel("robots");
+      } else if (e.key === "Home") {
+        st.jumpToLanding?.();
       } else if (e.key === "Escape") {
         st.setBuildModeDefId(null);
         st.setSelectedBuildingId(null);
         st.setShowSavesModal(false);
+        st.setSidePanel(null);
       } else if (e.code === "Space" && st.isHost && st.snapshot) {
         e.preventDefault();
         st.sendIntent?.({ type: "speed", multiplier: st.snapshot.speed === 0 ? 1 : 0 });
@@ -204,7 +248,15 @@ export function App(): ReactElement {
 
   const selectedBuilding = snapshot?.buildings.find((b) => b.id === selectedBuildingId) ?? null;
   const selectedDef = selectedBuilding ? BUILDINGS_BY_ID.get(selectedBuilding.defId) ?? null : null;
-  const buildableList = BUILDINGS.filter((b) => b.buildable && (tierFilter === 0 || b.tier === tierFilter));
+  const buildableList = BUILDINGS.filter(
+    (b) => b.buildable && (tierFilter === 0 || b.tier === tierFilter),
+  );
+
+  const onDockWheel = (e: WheelEvent<HTMLDivElement>) => {
+    if (dockScrollRef.current && Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+      dockScrollRef.current.scrollLeft += e.deltaY;
+    }
+  };
 
   const onChatSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -253,25 +305,25 @@ export function App(): ReactElement {
         <div className="hud-group">
           <span className="brand">{t("app.title")}</span>
           <span className={`pill ${connected ? "ok" : "warn"}`}>
-            <IconNetwork size={14} />
+            <IconNetwork size={13} />
             {connected ? t("hud.connected") : t("hud.disconnected")}
           </span>
           {snapshot && (
             <span className="pill">
-              {snapshot.isDay ? <IconSun size={14} /> : <IconMoon size={14} />}
+              {snapshot.isDay ? <IconSun size={13} /> : <IconMoon size={13} />}
               {t("hud.sol")} {snapshot.sol} · {snapshot.isDay ? t("hud.day") : t("hud.night")}
             </span>
           )}
           {snapshot && (
             <span className={`pill ${snapshot.power.brownoutRatio < 1 ? "warn" : ""}`}>
-              <IconBolt size={14} />
+              <IconBolt size={13} />
               {snapshot.power.supplyKw}/{snapshot.power.demandKw} kW ·{" "}
               {Math.round((snapshot.power.batteryKwh / Math.max(1, snapshot.power.batteryMaxKwh)) * 100)}%
             </span>
           )}
           {snapshot && (
             <span className={`pill ${snapshot.colonistCount > snapshot.housingCapacity ? "warn" : ""}`}>
-              <IconUsers size={14} />
+              <IconUsers size={13} />
               {snapshot.colonistCount}/{snapshot.housingCapacity}
             </span>
           )}
@@ -279,12 +331,15 @@ export function App(): ReactElement {
 
         <div className="hud-resources">
           {snapshot &&
-            HUD_RESOURCES.map((resId) => (
-              <span key={resId} className="res-chip" title={t(`res.${resId}`)}>
-                <span className="res-name">{t(`res.${resId}`)}</span>
-                <span className="res-val">{Math.floor(snapshot.resources[resId] ?? 0)}</span>
-              </span>
-            ))}
+            HUD_RESOURCES.map((resId) => {
+              const amount = Math.floor(snapshot.resources[resId] ?? 0);
+              return (
+                <span key={resId} className="res-chip" title={t(`res.${resId}`)}>
+                  <ResourceIcon id={resId} size={14} />
+                  <span className="res-val">{amount}</span>
+                </span>
+              );
+            })}
         </div>
 
         <div className="hud-group">
@@ -305,7 +360,7 @@ export function App(): ReactElement {
             title={t("hud.undo")}
             onClick={() => sendIntent?.({ type: "undo" })}
           >
-            <IconUndo size={14} />
+            <IconUndo size={13} />
           </button>
           <button
             type="button"
@@ -316,10 +371,24 @@ export function App(): ReactElement {
           </button>
           <button
             type="button"
+            className={`hud-btn ${sidePanel === "crew" ? "active" : ""}`}
+            onClick={() => toggleSidePanel("crew")}
+          >
+            <IconUsers size={13} /> {t("tab.crew")}
+          </button>
+          <button
+            type="button"
+            className={`hud-btn ${sidePanel === "robots" ? "active" : ""}`}
+            onClick={() => toggleSidePanel("robots")}
+          >
+            <IconRobot size={13} /> {t("tab.robots")}
+          </button>
+          <button
+            type="button"
             className={`hud-btn ${showSavesModal ? "active" : ""}`}
             onClick={() => setShowSavesModal(!showSavesModal)}
           >
-            <IconSave size={14} /> {t("hud.saves")}
+            <IconSave size={13} /> {t("hud.saves")}
           </button>
           <button
             type="button"
@@ -333,7 +402,7 @@ export function App(): ReactElement {
             className={`hud-btn ${showTelemetry ? "active" : ""}`}
             onClick={toggleTelemetry}
           >
-            <IconPulse size={14} /> F9
+            <IconPulse size={13} /> F9
           </button>
         </div>
       </header>
@@ -346,7 +415,38 @@ export function App(): ReactElement {
         <main className="viewport">
           <WorldViewport />
 
-          <div className="controls-hint">{t("hud.controls_hint")}</div>
+          {/* Planetary Orbital Telemetry + Controls Strip */}
+          <div className="top-left-stack">
+            <div className="planet-nav-bar">
+              <span className="planet-coord">
+                <IconGlobe size={13} />
+                {cameraGeo ? (
+                  <>
+                    <span>{formatLatLon(cameraGeo.latDeg, cameraGeo.lonDeg)}</span>
+                    <span className="coord-sep">·</span>
+                    <span className="coord-face">{t(`face.${cameraGeo.face}`)}</span>
+                    <span className="coord-sep">·</span>
+                    <span className={cameraGeo.altitudeM >= 130 ? "coord-orbit" : ""}>
+                      {cameraGeo.altitudeM >= 130
+                        ? `${t("hud.orbit")} ${Math.round(cameraGeo.altitudeM)}m`
+                        : `${t("hud.altitude")} ${Math.round(cameraGeo.altitudeM)}m`}
+                    </span>
+                  </>
+                ) : (
+                  <span>MARS ORBITAL LINK</span>
+                )}
+              </span>
+              <button
+                type="button"
+                className="hud-btn nav-home-btn"
+                title={t("hud.home_base")}
+                onClick={() => jumpToLanding?.()}
+              >
+                <IconHome size={12} /> {t("hud.home_base")}
+              </button>
+            </div>
+            <div className="controls-hint">{t("hud.controls_hint")}</div>
+          </div>
 
           {toasts.length > 0 && (
             <div className="toast-stack">
@@ -376,7 +476,7 @@ export function App(): ReactElement {
               <div className="telemetry-row">
                 <span>Chunks / Tris</span>
                 <span>
-                  {meshedChunks}/64 · {(triangles / 1000).toFixed(1)}k
+                  {meshedChunks}/{TOTAL_PLANET_CHUNKS} · {(triangles / 1000).toFixed(1)}k
                 </span>
               </div>
               <div className="telemetry-row">
@@ -394,7 +494,8 @@ export function App(): ReactElement {
             </aside>
           )}
 
-          <section className="chat-box">
+          {/* Comms Log (bottom-left, automatically sits above the bottom build dock) */}
+          <section className={`chat-box ${showBuildDock ? "dock-open" : ""}`}>
             <div className="chat-log">
               {chatMessages.map((m) => (
                 <div key={m.id} className="chat-line">
@@ -414,87 +515,199 @@ export function App(): ReactElement {
               </button>
             </form>
           </section>
+
+          {/* Selected Building Floating Inspector */}
+          {selectedBuilding && selectedDef && (
+            <div className={`inspector-float ${showBuildDock ? "dock-open" : ""}`}>
+              <div className="inspector-meta">
+                <strong>
+                  {t(`building.${selectedBuilding.defId}`)} · L{selectedBuilding.level}
+                </strong>
+                <span className={`pill ${selectedBuilding.statusReason === "ok" ? "ok" : "warn"}`}>
+                  {t(`status.${selectedBuilding.statusReason}`)}
+                </span>
+                <span className="muted">
+                  HP {Math.round(selectedBuilding.hp)}/{selectedBuilding.maxHp} · Eff{" "}
+                  {Math.round(selectedBuilding.efficiency * 100)}%
+                </span>
+                {Object.entries(selectedBuilding.outputBuffer).map(([rk, amt]) =>
+                  (amt ?? 0) > 0.05 ? (
+                    <span key={`out-${rk}`} className="cost-pill">
+                      OUT <ResourceIcon id={rk as ResourceId} size={11} /> {(amt ?? 0).toFixed(1)}
+                    </span>
+                  ) : null,
+                )}
+                {Object.entries(selectedBuilding.inputBuffer).map(([rk, amt]) =>
+                  (amt ?? 0) > 0.05 ? (
+                    <span key={`in-${rk}`} className="cost-pill">
+                      IN <ResourceIcon id={rk as ResourceId} size={11} /> {(amt ?? 0).toFixed(1)}
+                    </span>
+                  ) : null,
+                )}
+              </div>
+              <div className="hud-group">
+                {selectedBuilding.defId !== "hope_shuttle" && selectedBuilding.level < 3 && (
+                  <button
+                    type="button"
+                    className="hud-btn"
+                    onClick={() => sendIntent?.({ type: "upgrade", entityId: selectedBuilding.id })}
+                  >
+                    <IconArrowUp size={13} /> {t("hud.upgrade")} L{selectedBuilding.level + 1}
+                  </button>
+                )}
+                {selectedBuilding.defId !== "hope_shuttle" && (
+                  <button
+                    type="button"
+                    className="hud-btn danger"
+                    onClick={() => {
+                      sendIntent?.({ type: "demolish", entityId: selectedBuilding.id });
+                      useColonyStore.getState().setSelectedBuildingId(null);
+                    }}
+                  >
+                    <IconTrash size={13} /> {t("hud.demolish")}
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Centered Bottom Build Dock with 3D Isometric Model Previews */}
+          <section className={`build-dock ${showBuildDock ? "open" : "collapsed"}`}>
+            <div className="build-dock-bar">
+              <div className="hud-group">
+                <span className="dock-title">
+                  <IconHammer size={13} /> {t("hud.build_dock")}
+                </span>
+                <div className="tier-tabs">
+                  <button
+                    type="button"
+                    className={`tier-btn ${tierFilter === 0 ? "active" : ""}`}
+                    onClick={() => setTierFilter(0)}
+                  >
+                    {t("hud.tier_all")}
+                  </button>
+                  {[1, 2, 3, 4, 5].map((tier) => (
+                    <button
+                      key={tier}
+                      type="button"
+                      className={`tier-btn ${tierFilter === tier ? "active" : ""}`}
+                      onClick={() => setTierFilter(tier)}
+                    >
+                      T{tier}
+                    </button>
+                  ))}
+                </div>
+                {buildModeDefId && (
+                  <button
+                    type="button"
+                    className="hud-btn active"
+                    onClick={() => setBuildModeDefId(null)}
+                  >
+                    {t("hud.placing")}: {t(`building.${buildModeDefId}`)} <IconClose size={12} />
+                  </button>
+                )}
+              </div>
+
+              <button
+                type="button"
+                className="hud-btn"
+                onClick={toggleBuildDock}
+                title="Toggle Build Deck [B]"
+              >
+                {showBuildDock ? <IconChevronDown size={13} /> : <IconChevronUp size={13} />} B
+              </button>
+            </div>
+
+            {showBuildDock && (
+              <div className="build-dock-strip" ref={dockScrollRef} onWheel={onDockWheel}>
+                {buildableList.map((b) => {
+                  const active = buildModeDefId === b.id;
+                  const thumb = thumbnails.get(b.id);
+                  return (
+                    <button
+                      key={b.id}
+                      type="button"
+                      className={`dock-card ${active ? "active" : ""}`}
+                      onClick={() => setBuildModeDefId(active ? null : b.id)}
+                    >
+                      <div className="dock-preview">
+                        {thumb ? (
+                          <img src={thumb} alt={t(`building.${b.id}`)} draggable={false} />
+                        ) : (
+                          <span className="dock-preview-placeholder">3D</span>
+                        )}
+                        <span className="dock-badge-tl">
+                          {b.footprint[0]}x{b.footprint[1]}
+                        </span>
+                        <span
+                          className={`dock-badge-tr ${
+                            b.powerKw > 0 ? "pos" : b.powerKw < 0 ? "neg" : ""
+                          }`}
+                        >
+                          {b.powerKw >= 0 ? `+${b.powerKw}` : b.powerKw}kW
+                        </span>
+                      </div>
+                      <div className="dock-card-name" title={t(`building.${b.id}`)}>
+                        {t(`building.${b.id}`)}
+                      </div>
+                      <div className="dock-card-costs">
+                        {Object.entries(b.cost).map(([rk, amt]) => {
+                          const have = snapshot?.resources[rk as ResourceId] ?? 0;
+                          const short = have < amt;
+                          return (
+                            <span
+                              key={rk}
+                              className={`cost-pill ${short ? "short" : ""}`}
+                              title={t(`res.${rk}`)}
+                            >
+                              <ResourceIcon id={rk as ResourceId} size={11} />
+                              <span>{amt}</span>
+                            </span>
+                          );
+                        })}
+                      </div>
+                      {b.requiredBiomes && (
+                        <div className="build-biome">
+                          {b.requiredBiomes.map((bm) => t(`biome.${bm}`)).join(" / ")}
+                        </div>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </section>
         </main>
 
-        {showBuildDrawer && (
+        {/* Collapsible Right Operations Drawer (Crew / Robots) */}
+        {sidePanel !== null && (
           <aside className="right-drawer">
             <div className="drawer-tabs">
               <button
                 type="button"
-                className={`drawer-tab ${drawerTab === "build" ? "active" : ""}`}
-                onClick={() => setDrawerTab("build")}
-              >
-                <IconHammer size={13} /> {t("tab.build")}
-              </button>
-              <button
-                type="button"
-                className={`drawer-tab ${drawerTab === "crew" ? "active" : ""}`}
-                onClick={() => setDrawerTab("crew")}
+                className={`drawer-tab ${sidePanel === "crew" ? "active" : ""}`}
+                onClick={() => setSidePanel("crew")}
               >
                 <IconUsers size={13} /> {t("tab.crew")}
               </button>
               <button
                 type="button"
-                className={`drawer-tab ${drawerTab === "robots" ? "active" : ""}`}
-                onClick={() => setDrawerTab("robots")}
+                className={`drawer-tab ${sidePanel === "robots" ? "active" : ""}`}
+                onClick={() => setSidePanel("robots")}
               >
                 <IconRobot size={13} /> {t("tab.robots")}
               </button>
+              <button
+                type="button"
+                className="drawer-close-btn"
+                onClick={() => setSidePanel(null)}
+                title={t("saves.close")}
+              >
+                <IconClose size={14} />
+              </button>
             </div>
 
-            {drawerTab === "build" && (
-              <>
-                <div className="drawer-subheader">
-                  <div className="tier-tabs">
-                    {[1, 2, 3, 4, 5].map((tier) => (
-                      <button
-                        key={tier}
-                        type="button"
-                        className={`tier-btn ${tierFilter === tier ? "active" : ""}`}
-                        onClick={() => setTierFilter(tier)}
-                      >
-                        T{tier}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <div className="build-list">
-                  {buildableList.map((b) => {
-                    const active = buildModeDefId === b.id;
-                    return (
-                      <button
-                        key={b.id}
-                        type="button"
-                        className={`build-card ${active ? "active" : ""}`}
-                        onClick={() => setBuildModeDefId(active ? null : b.id)}
-                      >
-                        <div className="build-card-top">
-                          <span className="build-name">{t(`building.${b.id}`)}</span>
-                          <span className="build-size">
-                            {b.footprint[0]}x{b.footprint[1]} ·{" "}
-                            {b.powerKw >= 0 ? `+${b.powerKw}` : b.powerKw}kW
-                          </span>
-                        </div>
-                        <div className="build-costs">
-                          {Object.entries(b.cost).map(([rk, amt]) => (
-                            <span key={rk} className="cost-pill">
-                              {t(`res.${rk}`)}: {amt}
-                            </span>
-                          ))}
-                        </div>
-                        {b.requiredBiomes && (
-                          <div className="build-biome">
-                            {b.requiredBiomes.map((bm) => t(`biome.${bm}`)).join(" / ")}
-                          </div>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-              </>
-            )}
-
-            {drawerTab === "crew" && snapshot && (
+            {sidePanel === "crew" && snapshot && (
               <div className="build-list">
                 {snapshot.colonists.map((c) => (
                   <div key={c.id} className={`entity-card ${!c.alive ? "dead" : ""}`}>
@@ -549,7 +762,7 @@ export function App(): ReactElement {
               </div>
             )}
 
-            {drawerTab === "robots" && snapshot && (
+            {sidePanel === "robots" && snapshot && (
               <div className="build-list">
                 <div className="section-label">{t("robots.priorities")}</div>
                 <div className="priority-grid">
@@ -557,7 +770,10 @@ export function App(): ReactElement {
                     const val = snapshot.logisticsPriorities[resId] ?? 2;
                     return (
                       <div key={resId} className="priority-row">
-                        <span>{t(`res.${resId}`)}</span>
+                        <span className="priority-res-label">
+                          <ResourceIcon id={resId} size={13} />
+                          <span>{t(`res.${resId}`)}</span>
+                        </span>
                         <div className="tier-tabs">
                           {[1, 2, 3, 4, 5].map((lvl) => (
                             <button
@@ -591,8 +807,9 @@ export function App(): ReactElement {
                     </div>
                     <div className="build-costs">
                       {Object.entries(r.cost).map(([rk, amt]) => (
-                        <span key={rk} className="cost-pill">
-                          {t(`res.${rk}`)}: {amt}
+                        <span key={rk} className="cost-pill" title={t(`res.${rk}`)}>
+                          <ResourceIcon id={rk as ResourceId} size={11} />
+                          <span>{amt}</span>
                         </span>
                       ))}
                     </div>
@@ -618,8 +835,11 @@ export function App(): ReactElement {
                       <span className="cost-pill">{t(`robots.${r.state}`)}</span>
                     </div>
                     {r.cargoResource && r.cargoAmount > 0 && (
-                      <div className="build-size">
-                        {t(`res.${r.cargoResource}`)}: {r.cargoAmount.toFixed(1)}
+                      <div className="build-size cargo-line">
+                        <ResourceIcon id={r.cargoResource} size={11} />
+                        <span>
+                          {t(`res.${r.cargoResource}`)}: {r.cargoAmount.toFixed(1)}
+                        </span>
                       </div>
                     )}
                   </div>
@@ -629,60 +849,6 @@ export function App(): ReactElement {
           </aside>
         )}
       </div>
-
-      {selectedBuilding && selectedDef && (
-        <footer className="bottom-bar">
-          <div className="inspector-meta">
-            <strong>
-              {t(`building.${selectedBuilding.defId}`)} · L{selectedBuilding.level}
-            </strong>
-            <span className={`pill ${selectedBuilding.statusReason === "ok" ? "ok" : "warn"}`}>
-              {t(`status.${selectedBuilding.statusReason}`)}
-            </span>
-            <span className="muted">
-              HP {Math.round(selectedBuilding.hp)}/{selectedBuilding.maxHp} · Eff{" "}
-              {Math.round(selectedBuilding.efficiency * 100)}%
-            </span>
-            {Object.entries(selectedBuilding.outputBuffer).map(([rk, amt]) =>
-              (amt ?? 0) > 0.05 ? (
-                <span key={`out-${rk}`} className="cost-pill">
-                  OUT {t(`res.${rk}`)}: {(amt ?? 0).toFixed(1)}
-                </span>
-              ) : null,
-            )}
-            {Object.entries(selectedBuilding.inputBuffer).map(([rk, amt]) =>
-              (amt ?? 0) > 0.05 ? (
-                <span key={`in-${rk}`} className="cost-pill">
-                  IN {t(`res.${rk}`)}: {(amt ?? 0).toFixed(1)}
-                </span>
-              ) : null,
-            )}
-          </div>
-          <div className="hud-group">
-            {selectedBuilding.defId !== "hope_shuttle" && selectedBuilding.level < 3 && (
-              <button
-                type="button"
-                className="hud-btn"
-                onClick={() => sendIntent?.({ type: "upgrade", entityId: selectedBuilding.id })}
-              >
-                <IconArrowUp size={14} /> {t("hud.upgrade")} L{selectedBuilding.level + 1}
-              </button>
-            )}
-            {selectedBuilding.defId !== "hope_shuttle" && (
-              <button
-                type="button"
-                className="hud-btn danger"
-                onClick={() => {
-                  sendIntent?.({ type: "demolish", entityId: selectedBuilding.id });
-                  useColonyStore.getState().setSelectedBuildingId(null);
-                }}
-              >
-                <IconTrash size={14} /> {t("hud.demolish")}
-              </button>
-            )}
-          </div>
-        </footer>
-      )}
 
       {showSavesModal && (
         <div className="modal-backdrop" onClick={() => setShowSavesModal(false)}>

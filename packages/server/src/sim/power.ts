@@ -1,8 +1,16 @@
-import { SIM_TICK_HZ, type BuildingDef, type PowerCableSegment, type PowerStats } from "@marscolony/shared";
+import {
+  SIM_TICK_HZ,
+  planetSurfaceDistanceCells,
+  type BuildingDef,
+  type PlanetFace,
+  type PowerCableSegment,
+  type PowerStats,
+} from "@marscolony/shared";
 
 export interface PowerNodeInput {
   id: number;
   def: BuildingDef;
+  face: PlanetFace;
   x: number;
   y: number;
   level: 1 | 2 | 3;
@@ -39,8 +47,9 @@ function levelPowerMultiplier(level: 1 | 2 | 3, isProducer: boolean): number {
 }
 
 /**
- * Deterministic power grid solver:
- * - Links buildings automatically via nearest valid spans (6 cells standard, 10 cells via Cable Junction).
+ * Deterministic planetary power grid solver:
+ * - Links buildings automatically via geodesic surface distance across all 6 faces
+ *   (6 cells standard, 10 cells via Cable Junction).
  * - Computes Dijkstra minimum transmission loss from power producers & batteries.
  * - Resolves daylight solar output, battery charge/discharge, and brownout ratio.
  */
@@ -52,7 +61,6 @@ export function solvePowerGrid(
   const sorted = [...inputs].sort((a, b) => a.id - b.id);
   const byId = new Map(sorted.map((n) => [n.id, n]));
 
-  // Build adjacency graph deterministically
   const adj = new Map<number, Array<{ to: number; dist: number; edgeLoss: number }>>();
   for (const n of sorted) adj.set(n.id, []);
 
@@ -62,7 +70,7 @@ export function solvePowerGrid(
     for (let j = i + 1; j < sorted.length; j++) {
       const b = sorted[j]!;
       const [bx, by] = centerOf(b);
-      const dist = Math.hypot(ax - bx, ay - by);
+      const dist = planetSurfaceDistanceCells(a.face, ax, ay, b.face, bx, by);
       const isJunctionEdge = a.def.id === "cable_junction" || b.def.id === "cable_junction";
       const maxRange = isJunctionEdge ? JUNCTION_LINK_RADIUS : STANDARD_LINK_RADIUS;
       if (dist <= maxRange) {
@@ -75,7 +83,6 @@ export function solvePowerGrid(
     }
   }
 
-  // Dijkstra from all power sources (producers or batteries) to minimize cumulative loss
   const bestLoss = new Map<number, number>();
   const parent = new Map<number, number>();
   const visited = new Set<number>();
@@ -113,7 +120,6 @@ export function solvePowerGrid(
     }
   }
 
-  // Build spanning cable visual segments from shortest-loss tree
   const cables: PowerCableSegment[] = [];
   for (const [childId, parentId] of parent.entries()) {
     const child = byId.get(childId);
@@ -122,17 +128,18 @@ export function solvePowerGrid(
     const [fx, fy] = centerOf(par);
     const [tx, ty] = centerOf(child);
     cables.push({
+      fromFace: par.face,
       fromX: Number(fx.toFixed(2)),
       fromY: Number(fy.toFixed(2)),
+      toFace: child.face,
       toX: Number(tx.toFixed(2)),
       toY: Number(ty.toFixed(2)),
       lossPct: Number(((bestLoss.get(childId) ?? 0) * 100).toFixed(1)),
     });
   }
 
-  // Also link isolated power sources to each other if within range (so solar -> hope shows a cable)
   const linkedPairs = new Set(
-    cables.map((c) => `${c.fromX},${c.fromY}-${c.toX},${c.toY}`),
+    cables.map((c) => `${c.fromFace}:${c.fromX},${c.fromY}-${c.toFace}:${c.toX},${c.toY}`),
   );
   const sources = sorted.filter((n) => n.def.powerKw > 0 || (n.def.batteryKwh ?? 0) > 0);
   for (let i = 1; i < sources.length; i++) {
@@ -148,11 +155,13 @@ export function solvePowerGrid(
       const target = byId.get(bestNeighbor.to)!;
       const [fx, fy] = centerOf(target);
       const [tx, ty] = centerOf(s);
-      const k = `${fx.toFixed(2)},${fy.toFixed(2)}-${tx.toFixed(2)},${ty.toFixed(2)}`;
+      const k = `${target.face}:${fx.toFixed(2)},${fy.toFixed(2)}-${s.face}:${tx.toFixed(2)},${ty.toFixed(2)}`;
       if (!linkedPairs.has(k)) {
         cables.push({
+          fromFace: target.face,
           fromX: Number(fx.toFixed(2)),
           fromY: Number(fy.toFixed(2)),
+          toFace: s.face,
           toX: Number(tx.toFixed(2)),
           toY: Number(ty.toFixed(2)),
           lossPct: Number((bestNeighbor.edgeLoss * 100).toFixed(1)),
@@ -188,10 +197,8 @@ export function solvePowerGrid(
     }
   }
 
-  // Battery charge/discharge step (1 tick = 0.1s; scale kWh smoothly so battery lasts ~1 Mars night)
   const clampedBattery = Math.min(batteryMaxKwh, Math.max(0, currentBatteryKwh));
   const netKw = supplyKw - demandKw;
-  // Energy unit per tick: 1 kW for 1 sol (1200 ticks) = 10 kWh equivalent in game pacing
   const energyDelta = (netKw / SIM_TICK_HZ) * 0.08;
 
   let nextBatteryKwh = clampedBattery;

@@ -5,12 +5,13 @@ const TICKS = 3000;
 const data = loadGameData();
 const sim = new SimEngine(data, 2049, "standard_lan");
 
-// Seed sample structures
+// Seed sample structures across equatorial faces
 for (let i = 0; i < 8; i++) {
   sim.applyIntent("bench", true, {
     type: "build",
     seq: i + 1,
     buildingId: "solar_panel",
+    face: 0,
     x: 4 + i * 2,
     y: 4,
   });

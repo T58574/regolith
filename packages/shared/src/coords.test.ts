@@ -34,10 +34,10 @@ describe("coordinate & chunk invariants", () => {
 
   it("validates single-cell and multi-cell footprint bounds", () => {
     expect(isCellInBounds(0, 0)).toBe(true);
-    expect(isCellInBounds(63, 63)).toBe(true);
+    expect(isCellInBounds(47, 47)).toBe(true);
     expect(isCellInBounds(-1, 0)).toBe(false);
-    expect(isCellInBounds(64, 0)).toBe(false);
-    expect(isFootprintInBounds(62, 62, 2, 2)).toBe(true);
-    expect(isFootprintInBounds(63, 62, 2, 2)).toBe(false);
+    expect(isCellInBounds(48, 0)).toBe(false);
+    expect(isFootprintInBounds(46, 46, 2, 2)).toBe(true);
+    expect(isFootprintInBounds(47, 46, 2, 2)).toBe(false);
   });
 });

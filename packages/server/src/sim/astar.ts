@@ -1,49 +1,52 @@
-import { GRID_SIZE_CELLS, cellKey, isCellInBounds, type GridCoord } from "@marscolony/shared";
-
-const DIRS: ReadonlyArray<readonly [number, number]> = [
-  [1, 0],
-  [-1, 0],
-  [0, 1],
-  [0, -1],
-];
+import {
+  PLANET_FACE_SIZE,
+  PLANET_TOTAL_CELLS,
+  getPlanetNeighbors,
+  planetCellKey,
+  planetSurfaceDistanceCells,
+  stepPlanetCell,
+  unpackPlanetCellKey,
+  type PlanetCell,
+  type PlanetFace,
+} from "@marscolony/shared";
 
 /**
- * Deterministic 4-neighbor A* on the 64x64 grid.
- * Tie-breaks strictly by cellKey so identical inputs always yield identical paths.
+ * Deterministic 4-neighbor spherical A* across all 6 cubed-sphere planet faces (13,824 cells).
+ * Uses great-circle surface distance as admissible heuristic and strictly tie-breaks by planetCellKey.
  */
 export function findGridPath(
+  startFace: PlanetFace,
   startX: number,
   startY: number,
+  goalFace: PlanetFace,
   goalX: number,
   goalY: number,
   blockedCells: ReadonlySet<number>,
-  maxExpansions = 1600,
-): GridCoord[] {
-  const sx = Math.max(0, Math.min(GRID_SIZE_CELLS - 1, Math.round(startX)));
-  const sy = Math.max(0, Math.min(GRID_SIZE_CELLS - 1, Math.round(startY)));
-  const gx = Math.max(0, Math.min(GRID_SIZE_CELLS - 1, Math.round(goalX)));
-  const gy = Math.max(0, Math.min(GRID_SIZE_CELLS - 1, Math.round(goalY)));
+  maxExpansions = 2400,
+): PlanetCell[] {
+  const sx = Math.max(0, Math.min(PLANET_FACE_SIZE - 1, Math.round(startX)));
+  const sy = Math.max(0, Math.min(PLANET_FACE_SIZE - 1, Math.round(startY)));
+  const gx = Math.max(0, Math.min(PLANET_FACE_SIZE - 1, Math.round(goalX)));
+  const gy = Math.max(0, Math.min(PLANET_FACE_SIZE - 1, Math.round(goalY)));
 
-  const startKey = cellKey(sx, sy);
-  const goalKey = cellKey(gx, gy);
+  const startKey = planetCellKey(startFace, sx, sy);
+  const goalKey = planetCellKey(goalFace, gx, gy);
   if (startKey === goalKey) return [];
 
-  const total = GRID_SIZE_CELLS * GRID_SIZE_CELLS;
-  const gScore = new Float32Array(total).fill(Infinity);
-  const fScore = new Float32Array(total).fill(Infinity);
-  const cameFrom = new Int32Array(total).fill(-1);
-  const closed = new Uint8Array(total);
-  const inOpen = new Uint8Array(total);
+  const gScore = new Float32Array(PLANET_TOTAL_CELLS).fill(Infinity);
+  const fScore = new Float32Array(PLANET_TOTAL_CELLS).fill(Infinity);
+  const cameFrom = new Int32Array(PLANET_TOTAL_CELLS).fill(-1);
+  const closed = new Uint8Array(PLANET_TOTAL_CELLS);
+  const inOpen = new Uint8Array(PLANET_TOTAL_CELLS);
 
   gScore[startKey] = 0;
-  fScore[startKey] = Math.abs(gx - sx) + Math.abs(gy - sy);
+  fScore[startKey] = planetSurfaceDistanceCells(startFace, sx + 0.5, sy + 0.5, goalFace, gx + 0.5, gy + 0.5);
   const open: number[] = [startKey];
   inOpen[startKey] = 1;
 
   let expansions = 0;
 
   while (open.length > 0 && expansions < maxExpansions) {
-    // Pick lowest fScore, deterministic tie-break on cellKey
     let bestIdx = 0;
     let bestKey = open[0]!;
     let bestF = fScore[bestKey]!;
@@ -61,13 +64,10 @@ export function findGridPath(
     inOpen[bestKey] = 0;
 
     if (bestKey === goalKey) {
-      const path: GridCoord[] = [];
+      const path: PlanetCell[] = [];
       let cur = goalKey;
       while (cur !== startKey && cur !== -1) {
-        path.push({
-          x: cur % GRID_SIZE_CELLS,
-          y: Math.floor(cur / GRID_SIZE_CELLS),
-        });
+        path.push(unpackPlanetCellKey(cur));
         cur = cameFrom[cur]!;
       }
       path.reverse();
@@ -77,15 +77,11 @@ export function findGridPath(
     closed[bestKey] = 1;
     expansions++;
 
-    const cx = bestKey % GRID_SIZE_CELLS;
-    const cy = Math.floor(bestKey / GRID_SIZE_CELLS);
+    const curCell = unpackPlanetCellKey(bestKey);
     const baseG = gScore[bestKey]!;
 
-    for (const [dx, dy] of DIRS) {
-      const nx = cx + dx;
-      const ny = cy + dy;
-      if (!isCellInBounds(nx, ny)) continue;
-      const nk = cellKey(nx, ny);
+    for (const nbr of getPlanetNeighbors(curCell.face, curCell.x, curCell.y)) {
+      const nk = planetCellKey(nbr.face, nbr.x, nbr.y);
       if (closed[nk]) continue;
       if (nk !== goalKey && blockedCells.has(nk)) continue;
 
@@ -93,7 +89,8 @@ export function findGridPath(
       if (tentativeG < gScore[nk]!) {
         cameFrom[nk] = bestKey;
         gScore[nk] = tentativeG;
-        fScore[nk] = tentativeG + Math.abs(gx - nx) + Math.abs(gy - ny);
+        const h = planetSurfaceDistanceCells(nbr.face, nbr.x + 0.5, nbr.y + 0.5, goalFace, gx + 0.5, gy + 0.5);
+        fScore[nk] = tentativeG + h;
         if (!inOpen[nk]) {
           open.push(nk);
           inOpen[nk] = 1;
@@ -105,34 +102,62 @@ export function findGridPath(
   return [];
 }
 
-/** Finds the closest walkable cell adjacent to a building footprint. */
+/** Finds the closest walkable cell adjacent to a building footprint (including across face seams). */
 export function findNearestAdjacentCell(
+  fromFace: PlanetFace,
   fromX: number,
   fromY: number,
+  bFace: PlanetFace,
   bx: number,
   by: number,
   bw: number,
   bh: number,
   blockedCells: ReadonlySet<number>,
-): GridCoord | null {
-  let best: GridCoord | null = null;
-  let bestDist = Infinity;
-
-  for (let y = by - 1; y <= by + bh; y++) {
-    for (let x = bx - 1; x <= bx + bw; x++) {
-      const inside = x >= bx && x < bx + bw && y >= by && y < by + bh;
-      if (inside) continue;
-      if (!isCellInBounds(x, y)) continue;
-      if (blockedCells.has(cellKey(x, y))) continue;
-
-      const d = Math.abs(x - fromX) + Math.abs(y - fromY);
-      if (
-        d < bestDist ||
-        (d === bestDist && best !== null && cellKey(x, y) < cellKey(best.x, best.y))
-      ) {
-        bestDist = d;
-        best = { x, y };
+): PlanetCell | null {
+  const candidates = new Map<number, PlanetCell>();
+  for (let dy = 0; dy < bh; dy++) {
+    for (let dx = 0; dx < bw; dx++) {
+      const cx = bx + dx;
+      const cy = by + dy;
+      for (const [sx, sy] of [
+        [1, 0],
+        [-1, 0],
+        [0, 1],
+        [0, -1],
+      ] as const) {
+        const nbr = stepPlanetCell(bFace, cx, cy, sx, sy);
+        const inside =
+          nbr.face === bFace &&
+          nbr.x >= bx &&
+          nbr.x < bx + bw &&
+          nbr.y >= by &&
+          nbr.y < by + bh;
+        if (inside) continue;
+        const key = planetCellKey(nbr.face, nbr.x, nbr.y);
+        if (!blockedCells.has(key)) {
+          candidates.set(key, nbr);
+        }
       }
+    }
+  }
+
+  let best: PlanetCell | null = null;
+  let bestDist = Infinity;
+  let bestKey = Infinity;
+
+  for (const [key, cell] of candidates.entries()) {
+    const d = planetSurfaceDistanceCells(
+      fromFace,
+      fromX + 0.5,
+      fromY + 0.5,
+      cell.face,
+      cell.x + 0.5,
+      cell.y + 0.5,
+    );
+    if (d < bestDist - 1e-5 || (Math.abs(d - bestDist) <= 1e-5 && key < bestKey)) {
+      bestDist = d;
+      bestKey = key;
+      best = cell;
     }
   }
 
