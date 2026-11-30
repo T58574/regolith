@@ -3,9 +3,12 @@ import type {
   ClientIntent,
   PlayerColor,
   PlayerHudInfo,
+  SaveSlotMeta,
   SimSnapshotSummary,
 } from "@marscolony/shared";
 import type { LocaleCode } from "./i18n.js";
+
+export type DrawerTab = "build" | "crew" | "robots";
 
 export interface ChatEntry {
   id: number;
@@ -42,6 +45,7 @@ interface ColonyStore {
   isHost: boolean;
   lanUrls: string[];
   players: PlayerHudInfo[];
+  saves: SaveSlotMeta[];
   snapshot: SimSnapshotSummary | null;
   serverTickMs: number;
   clientFps: number;
@@ -50,6 +54,8 @@ interface ColonyStore {
   showTelemetry: boolean;
   showGridOverlay: boolean;
   showBuildDrawer: boolean;
+  drawerTab: DrawerTab;
+  showSavesModal: boolean;
   locale: LocaleCode;
   buildModeDefId: string | null;
   selectedBuildingId: number | null;
@@ -58,6 +64,7 @@ interface ColonyStore {
   worldPings: WorldPing[];
   toasts: ToastEntry[];
   sendIntent: ((intent: ClientIntentPayload) => void) | null;
+  captureThumbnail: (() => string | null) | null;
 
   setConnected: (connected: boolean) => void;
   setWelcome: (payload: {
@@ -65,13 +72,17 @@ interface ColonyStore {
     isHost: boolean;
     lanUrls: string[];
     snapshot: SimSnapshotSummary;
+    saves: SaveSlotMeta[];
   }) => void;
   setSnapshot: (snapshot: SimSnapshotSummary, players: PlayerHudInfo[], serverTickMs: number) => void;
+  setSaves: (saves: SaveSlotMeta[]) => void;
   setClientFps: (fps: number) => void;
   setRenderStats: (meshedChunks: number, triangles: number) => void;
   toggleTelemetry: () => void;
   toggleGridOverlay: () => void;
   toggleBuildDrawer: () => void;
+  setDrawerTab: (tab: DrawerTab) => void;
+  setShowSavesModal: (open: boolean) => void;
   setLocale: (locale: LocaleCode) => void;
   setBuildModeDefId: (defId: string | null) => void;
   setSelectedBuildingId: (id: number | null) => void;
@@ -80,6 +91,7 @@ interface ColonyStore {
   pushPing: (ping: Omit<WorldPing, "id" | "createdAt">) => void;
   pushToast: (severity: "info" | "warn", text: string) => void;
   setSendIntent: (fn: ((intent: ClientIntentPayload) => void) | null) => void;
+  setCaptureThumbnail: (fn: (() => string | null) | null) => void;
 }
 
 const initialLocale: LocaleCode =
@@ -95,6 +107,7 @@ export const useColonyStore = create<ColonyStore>((set) => ({
   isHost: false,
   lanUrls: [],
   players: [],
+  saves: [],
   snapshot: null,
   serverTickMs: 0,
   clientFps: 0,
@@ -103,6 +116,8 @@ export const useColonyStore = create<ColonyStore>((set) => ({
   showTelemetry: true,
   showGridOverlay: true,
   showBuildDrawer: true,
+  drawerTab: "build",
+  showSavesModal: false,
   locale: initialLocale,
   buildModeDefId: null,
   selectedBuildingId: null,
@@ -111,16 +126,20 @@ export const useColonyStore = create<ColonyStore>((set) => ({
   worldPings: [],
   toasts: [],
   sendIntent: null,
+  captureThumbnail: null,
 
   setConnected: (connected) => set({ connected }),
-  setWelcome: ({ playerId, isHost, lanUrls, snapshot }) =>
-    set({ connected: true, playerId, isHost, lanUrls, snapshot }),
+  setWelcome: ({ playerId, isHost, lanUrls, snapshot, saves }) =>
+    set({ connected: true, playerId, isHost, lanUrls, snapshot, saves }),
   setSnapshot: (snapshot, players, serverTickMs) => set({ snapshot, players, serverTickMs }),
+  setSaves: (saves) => set({ saves }),
   setClientFps: (clientFps) => set({ clientFps }),
   setRenderStats: (meshedChunks, triangles) => set({ meshedChunks, triangles }),
   toggleTelemetry: () => set((s) => ({ showTelemetry: !s.showTelemetry })),
   toggleGridOverlay: () => set((s) => ({ showGridOverlay: !s.showGridOverlay })),
   toggleBuildDrawer: () => set((s) => ({ showBuildDrawer: !s.showBuildDrawer })),
+  setDrawerTab: (drawerTab) => set({ drawerTab, showBuildDrawer: true }),
+  setShowSavesModal: (showSavesModal) => set({ showSavesModal }),
   setLocale: (locale) => {
     if (typeof window !== "undefined") {
       window.localStorage.setItem("mc_locale", locale);
@@ -153,4 +172,5 @@ export const useColonyStore = create<ColonyStore>((set) => ({
     }
   },
   setSendIntent: (sendIntent) => set({ sendIntent }),
+  setCaptureThumbnail: (captureThumbnail) => set({ captureThumbnail }),
 }));

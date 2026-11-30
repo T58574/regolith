@@ -56,6 +56,44 @@ export function IconHammer({ size = 16 }: IconProps): ReactElement {
   );
 }
 
+export function IconUsers({ size = 16 }: IconProps): ReactElement {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" stroke="currentColor" fill="none" strokeWidth="1.6">
+      <circle cx="9" cy="8" r="3" />
+      <path d="M3.5 19a5.5 5.5 0 0 1 11 0" />
+      <circle cx="16.5" cy="9" r="2.5" />
+      <path d="M15.5 14.5a4.5 4.5 0 0 1 5 4.5" />
+    </svg>
+  );
+}
+
+export function IconRobot({ size = 16 }: IconProps): ReactElement {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" stroke="currentColor" fill="none" strokeWidth="1.6">
+      <rect x="5" y="7" width="14" height="10" rx="2" />
+      <path d="M12 3v4M9 12h.01M15 12h.01M7 20h10" />
+    </svg>
+  );
+}
+
+export function IconSave({ size = 16 }: IconProps): ReactElement {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" stroke="currentColor" fill="none" strokeWidth="1.6">
+      <path d="M5 4h11l3 3v13H5V4Z" />
+      <path d="M8 4v5h7V4M8 20v-6h8v6" />
+    </svg>
+  );
+}
+
+export function IconUndo({ size = 16 }: IconProps): ReactElement {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" stroke="currentColor" fill="none" strokeWidth="1.6">
+      <path d="M9 14L4 9l5-5" />
+      <path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" />
+    </svg>
+  );
+}
+
 export function IconTrash({ size = 16 }: IconProps): ReactElement {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" stroke="currentColor" fill="none" strokeWidth="1.6">

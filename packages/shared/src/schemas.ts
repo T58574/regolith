@@ -165,6 +165,28 @@ export const ColonistRoleSchema = z.enum([
 ]);
 export type ColonistRole = z.infer<typeof ColonistRoleSchema>;
 
+export const ColonistStateSchema = z.enum(["sheltered", "working", "commuting", "dead"]);
+export type ColonistState = z.infer<typeof ColonistStateSchema>;
+
+export const ColonistSnapshotSchema = z.object({
+  id: z.number().int().positive(),
+  name: z.string(),
+  sex: z.enum(["M", "F"]),
+  role: ColonistRoleSchema,
+  hp: z.number().min(0).max(100),
+  mh: z.number().min(0).max(100),
+  efficiency: z.number().min(0).max(1.5),
+  alive: z.boolean(),
+  helmetOn: z.boolean(),
+  x: z.number(),
+  y: z.number(),
+  state: ColonistStateSchema,
+  assignedBuildingId: z.number().int().positive().nullable(),
+  inShelterId: z.number().int().positive().nullable(),
+  causeOfDeath: z.string().nullable(),
+});
+export type ColonistSnapshot = z.infer<typeof ColonistSnapshotSchema>;
+
 export const BuildingStatusReasonSchema = z.enum([
   "ok",
   "no_power_link",
@@ -172,6 +194,7 @@ export const BuildingStatusReasonSchema = z.enum([
   "night_solar",
   "output_full",
   "missing_input",
+  "no_crew",
 ]);
 export type BuildingStatusReason = z.infer<typeof BuildingStatusReasonSchema>;
 
@@ -223,6 +246,24 @@ export const PowerStatsSchema = z.object({
 });
 export type PowerStats = z.infer<typeof PowerStatsSchema>;
 
+export const SaveSlotIdSchema = z.enum(["autosave", "slot1", "slot2", "slot3"]);
+export type SaveSlotId = z.infer<typeof SaveSlotIdSchema>;
+
+export const SaveSlotMetaSchema = z.object({
+  slot: SaveSlotIdSchema,
+  exists: z.boolean(),
+  savedAt: z.string().nullable(),
+  name: z.string().nullable(),
+  sol: z.number().int().positive().nullable(),
+  colonists: z.number().int().nonnegative().nullable(),
+  buildings: z.number().int().nonnegative().nullable(),
+  thumbnailBase64: z.string().nullable(),
+});
+export type SaveSlotMeta = z.infer<typeof SaveSlotMetaSchema>;
+
+export const LogisticsPrioritiesSchema = z.record(ResourceIdSchema, z.number().int().min(1).max(5));
+export type LogisticsPriorities = Partial<Record<ResourceId, number>>;
+
 export const ClientIntentSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("hello"),
@@ -255,6 +296,38 @@ export const ClientIntentSchema = z.discriminatedUnion("type", [
     entityId: z.number().int().positive(),
   }),
   z.object({
+    type: z.literal("undo"),
+    seq: z.number().int().nonnegative(),
+  }),
+  z.object({
+    type: z.literal("assign_role"),
+    seq: z.number().int().nonnegative(),
+    colonistId: z.number().int().positive(),
+    role: ColonistRoleSchema,
+  }),
+  z.object({
+    type: z.literal("set_priorities"),
+    seq: z.number().int().nonnegative(),
+    logisticsPriorities: LogisticsPrioritiesSchema,
+  }),
+  z.object({
+    type: z.literal("craft_robot"),
+    seq: z.number().int().nonnegative(),
+    robotType: z.string().min(1),
+  }),
+  z.object({
+    type: z.literal("save_game"),
+    seq: z.number().int().nonnegative(),
+    slot: SaveSlotIdSchema,
+    name: z.string().min(1).max(40).optional(),
+    thumbnailBase64: z.string().max(150000).optional(),
+  }),
+  z.object({
+    type: z.literal("load_game"),
+    seq: z.number().int().nonnegative(),
+    slot: SaveSlotIdSchema,
+  }),
+  z.object({
     type: z.literal("cursor"),
     seq: z.number().int().nonnegative(),
     x: z.number().int(),
@@ -282,12 +355,16 @@ export const SimSnapshotSummarySchema = z.object({
   speed: z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(4)]),
   seed: z.number().int().nonnegative(),
   preset: z.enum(["standard_lan", "hardcore_realism"]),
+  colonyFailed: z.boolean(),
   buildingCount: z.number().int().nonnegative(),
   colonistCount: z.number().int().nonnegative(),
+  housingCapacity: z.number().int().nonnegative(),
   resources: ResourceAmountMapSchema,
+  logisticsPriorities: LogisticsPrioritiesSchema,
   power: PowerStatsSchema,
   buildings: z.array(BuildingSnapshotSchema),
   robots: z.array(RobotSnapshotSchema),
+  colonists: z.array(ColonistSnapshotSchema),
   cables: z.array(PowerCableSegmentSchema),
 });
 export type SimSnapshotSummary = z.infer<typeof SimSnapshotSummarySchema>;
@@ -311,12 +388,17 @@ export const ServerMessageSchema = z.discriminatedUnion("type", [
     color: z.enum(PLAYER_COLORS),
     lanUrls: z.array(z.string()),
     snapshot: SimSnapshotSummarySchema,
+    saves: z.array(SaveSlotMetaSchema),
   }),
   z.object({
     type: z.literal("snapshot"),
     snapshot: SimSnapshotSummarySchema,
     players: z.array(PlayerHudInfoSchema),
     serverTickMs: z.number().nonnegative(),
+  }),
+  z.object({
+    type: z.literal("saves_updated"),
+    saves: z.array(SaveSlotMetaSchema),
   }),
   z.object({
     type: z.literal("intent_ack"),
@@ -346,6 +428,15 @@ export type ServerMessage = z.infer<typeof ServerMessageSchema>;
 export const SaveFileSchema = z.object({
   schemaVersion: z.literal(SAVE_SCHEMA_VERSION),
   savedAt: z.string(),
+  meta: z
+    .object({
+      name: z.string(),
+      sol: z.number().int().positive(),
+      colonists: z.number().int().nonnegative(),
+      buildings: z.number().int().nonnegative(),
+      thumbnailBase64: z.string().nullable(),
+    })
+    .optional(),
   world: z.object({
     seed: z.number().int().nonnegative(),
     preset: z.enum(["standard_lan", "hardcore_realism"]),
@@ -355,6 +446,7 @@ export const SaveFileSchema = z.object({
     speed: z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(4)]),
     batteryKwh: z.number().nonnegative(),
     resources: ResourceAmountMapSchema,
+    logisticsPriorities: LogisticsPrioritiesSchema.optional(),
     buildings: z.array(
       z.object({
         id: z.number().int().positive(),
@@ -393,6 +485,13 @@ export const SaveFileSchema = z.object({
         hp: z.number().min(0).max(100),
         mh: z.number().min(0).max(100),
         alive: z.boolean(),
+        helmetOn: z.boolean().optional(),
+        x: z.number().optional(),
+        y: z.number().optional(),
+        state: ColonistStateSchema.optional(),
+        assignedBuildingId: z.number().int().positive().nullable().optional(),
+        inShelterId: z.number().int().positive().nullable().optional(),
+        causeOfDeath: z.string().nullable().optional(),
       }),
     ),
   }),

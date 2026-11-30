@@ -147,8 +147,111 @@ describe("SimEngine determinism, logistics, permissions & save round-trip", () =
     expect(ownerDemolish.ok).toBe(true);
   });
 
+  it("supports role reassignment, logistics priorities, robot crafting, and 1-level undo", () => {
+    const sim = new SimEngine(data, 2049, "standard_lan");
+
+    // 1. Role reassignment
+    const worker = sim.getSummary().colonists.find((c) => c.role === "worker")!;
+    const roleOk = sim.applyIntent("host-1", true, {
+      type: "assign_role",
+      seq: 1,
+      colonistId: worker.id,
+      role: "engineer",
+    });
+    expect(roleOk.ok).toBe(true);
+    expect(sim.getSummary().colonists.find((c) => c.id === worker.id)?.role).toBe("engineer");
+
+    // 2. Logistics priorities
+    const prioOk = sim.applyIntent("host-1", true, {
+      type: "set_priorities",
+      seq: 2,
+      logisticsPriorities: { regolith: 5, oxygen: 1 },
+    });
+    expect(prioOk.ok).toBe(true);
+    expect(sim.getSummary().logisticsPriorities.regolith).toBe(5);
+    expect(sim.getSummary().logisticsPriorities.oxygen).toBe(1);
+
+    // 3. Robot crafting: T1 rover works at Hope shuttle, T2 requires rover_bay, T3 requires robot_factory
+    const beforeRobots = sim.getSummary().robots.length;
+    const craftT2Fail = sim.applyIntent("host-1", true, {
+      type: "craft_robot",
+      seq: 3,
+      robotType: "rover_mk2",
+    });
+    expect(craftT2Fail.ok).toBe(false);
+    expect(craftT2Fail.reason).toBe("requires_rover_bay");
+
+    const craftT3Fail = sim.applyIntent("host-1", true, {
+      type: "craft_robot",
+      seq: 4,
+      robotType: "engineer_bot",
+    });
+    expect(craftT3Fail.ok).toBe(false);
+    expect(craftT3Fail.reason).toBe("requires_robot_factory");
+
+    const craftT1Ok = sim.applyIntent("host-1", true, {
+      type: "craft_robot",
+      seq: 5,
+      robotType: "rover_mk1",
+    });
+    expect(craftT1Ok.ok).toBe(true);
+    expect(sim.getSummary().robots.length).toBe(beforeRobots + 1);
+
+    // 4. 1-level undo for build & upgrade (with full refund)
+    const ironBeforeBuild = sim.getSummary().resources.iron ?? 0;
+    const siliconBeforeBuild = sim.getSummary().resources.silicon ?? 0;
+    const built = sim.applyIntent("host-1", true, {
+      type: "build",
+      seq: 6,
+      buildingId: "solar_panel",
+      x: 28,
+      y: 31,
+    });
+    expect(built.ok).toBe(true);
+    expect(sim.getSummary().buildings.some((b) => b.defId === "solar_panel")).toBe(true);
+
+    const undoBuild = sim.applyIntent("host-1", true, { type: "undo", seq: 7 });
+    expect(undoBuild.ok).toBe(true);
+    expect(sim.getSummary().buildings.some((b) => b.defId === "solar_panel")).toBe(false);
+    expect(sim.getSummary().resources.iron).toBe(ironBeforeBuild);
+    expect(sim.getSummary().resources.silicon).toBe(siliconBeforeBuild);
+
+    // Second undo must fail (1-level only)
+    const undoEmpty = sim.applyIntent("host-1", true, { type: "undo", seq: 8 });
+    expect(undoEmpty.ok).toBe(false);
+    expect(undoEmpty.reason).toBe("nothing_to_undo");
+
+    // Upgrade + undo restores level 1 and refunds upgrade cost
+    sim.applyIntent("host-1", true, {
+      type: "build",
+      seq: 9,
+      buildingId: "solar_panel",
+      x: 28,
+      y: 31,
+    });
+    const solar = sim.getSummary().buildings.find((b) => b.defId === "solar_panel")!;
+    const ironBeforeUpg = sim.getSummary().resources.iron ?? 0;
+    const upgOk = sim.applyIntent("host-1", true, {
+      type: "upgrade",
+      seq: 10,
+      entityId: solar.id,
+    });
+    expect(upgOk.ok).toBe(true);
+    expect(sim.getSummary().buildings.find((b) => b.id === solar.id)?.level).toBe(2);
+
+    const undoUpg = sim.applyIntent("host-1", true, { type: "undo", seq: 11 });
+    expect(undoUpg.ok).toBe(true);
+    expect(sim.getSummary().buildings.find((b) => b.id === solar.id)?.level).toBe(1);
+    expect(sim.getSummary().resources.iron).toBe(ironBeforeUpg);
+  });
+
   it("preserves exact state and future PRNG trajectory across save/load", () => {
     const original = runScenario(7777);
+    original.applyIntent("host-1", true, {
+      type: "set_priorities",
+      seq: 20,
+      logisticsPriorities: { regolith: 5 },
+    });
     const rawSave = JSON.parse(JSON.stringify(original.toSave("2026-11-30T20:00:00Z")));
     const parsedSave = SaveFileSchema.parse(rawSave);
     const restored = SimEngine.fromSave(data, parsedSave);

@@ -1,6 +1,6 @@
 # Project Journal — Mars Colony
 
-- `last_updated`: 2026-11-30T19:56:00Z
+- `last_updated`: 2026-11-30T20:58:00Z
 - `scope`: Mars Colony multiplayer voxel survival sandbox (monorepo, docs, data, sim, renderer, LAN hosting)
 - `owner`: Project maintainers
 
@@ -8,7 +8,7 @@
 
 ## Current State
 
-- **2026-11-30** — Milestone M1 (Vertical Slice) complete locally and pushed to `main`. Shared deterministic Mars terrain + biomes, 64-chunk greedy voxel mesher in a Web Worker, procedural voxel generators (L1–L3), interactive WebGL2 camera/picking/ghost build/footprints/cable overlay, server-authoritative power grid + A* courier rovers + production buffers + co-op chat/cursors/pings all verified. Windows LAN host verification still blocked by `veron-bridge` auth (`authorized: false`). — `verified-this-turn` — Next milestone: M2 Survival Loop, Colonists & Saves.
+- **2026-11-30** — Milestone M2 (Survival Loop, Colonists, Robot Crafting/Priorities, Undo, Save/Load & Reconnect) complete and verified locally. Deterministic colonist survival (HP/MH, O2/water/food drain, instant depressurization without helmet, role-aware building staffing, colony failure), priority-weighted courier routing, robot crafting with facility gating, 1-level per-player undo, atomic 4-slot JSON saves with thumbnails + LAN export/import, `reconnectToken` session recovery, and 3D EVA colonists + mission-control Crew/Robots/Saves UI all verified. — `verified-this-turn` — Next milestone: M3 Tech Tree (62-node PoE canvas) & Weather/Storms/Repair.
 
 ## Active Decisions
 
@@ -43,4 +43,5 @@
 
 - **2026-11-30** — Checked local Node `v24.22.1`, npm `11.19.1`, `corepack pnpm` `12.23.0`, and `veron-bridge veron-status` (online, unauthorized). Source: `verified-this-turn`.
 - **2026-11-30** — Verified full M0 gate: `typecheck` (3 packages), `lint` (ESLint + no-emoji check), `test` (3 files, 9 tests passing), `build`, `bench`, and HTTP+WS smoke test. Source: `verified-this-turn`.
-- **2026-11-30** — Verified full M1 gate: `typecheck` (3 packages), `lint` (ESLint + no-emoji check), `test` (6 files, 15 tests passing: coords, data integrity, A*, power grid, greedy mesher, physical rover hauling, save/load bit-identical determinism), `build` (including `mesher.worker` bundle), `bench` (3000 ticks, p95 0.112 ms), and live 2-client WebSocket multiplayer smoke test (build sync, cables, rovers, chat, world ping). Source: `verified-this-turn`.
+- **2026-11-30** — Verified full M1 gate on Windows PC (Node `v24.19.0`, `pnpm 12.23.0`): `typecheck`, `lint` (ESLint + no-emoji), `test` (6 files, 15/15 passing), `build`, live server startup on port `3000` (`/api/health`, `/api/lan`), and browser WebSocket client connection. Source: `verified-this-turn`.
+- **2026-11-30** — Verified full M2 gate locally: `typecheck` (3 packages), `lint` (ESLint + no-emoji), `test` (8 files, 22/22 passing), `build`, `bench` (3000 ticks, p95 `0.1012 ms`), and live HTTP+WS smoke test (`save_game`, `/api/saves`, export/import, `reconnectToken` restore, `undo`, `load_game`). Source: `verified-this-turn`.
