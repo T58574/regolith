@@ -39,3 +39,35 @@ export function IconPulse({ size = 16 }: IconProps): ReactElement {
     </svg>
   );
 }
+
+export function IconBolt({ size = 16 }: IconProps): ReactElement {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" stroke="currentColor" fill="none" strokeWidth="1.6">
+      <path d="M13 2L4 14h7l-1 8 10-12h-7l0-8Z" />
+    </svg>
+  );
+}
+
+export function IconHammer({ size = 16 }: IconProps): ReactElement {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" stroke="currentColor" fill="none" strokeWidth="1.6">
+      <path d="M14 4l6 6-2 2-6-6 2-2ZM4 20l9-9" />
+    </svg>
+  );
+}
+
+export function IconTrash({ size = 16 }: IconProps): ReactElement {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" stroke="currentColor" fill="none" strokeWidth="1.6">
+      <path d="M4 7h16M9 7V4h6v3M7 7l1 13h8l1-13" />
+    </svg>
+  );
+}
+
+export function IconArrowUp({ size = 16 }: IconProps): ReactElement {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" stroke="currentColor" fill="none" strokeWidth="1.6">
+      <path d="M12 19V5M6 11l6-6 6 6" />
+    </svg>
+  );
+}

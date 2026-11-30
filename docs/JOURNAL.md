@@ -1,6 +1,6 @@
 # Project Journal — Mars Colony
 
-- `last_updated`: 2026-11-30T19:44:00Z
+- `last_updated`: 2026-11-30T19:56:00Z
 - `scope`: Mars Colony multiplayer voxel survival sandbox (monorepo, docs, data, sim, renderer, LAN hosting)
 - `owner`: Project maintainers
 
@@ -8,7 +8,7 @@
 
 ## Current State
 
-- **2026-11-30** — Milestone M0 (Foundation & Spec Lock) complete locally and ready for M1 (Vertical Slice). Monorepo (`packages/shared`, `packages/server`, `packages/client`), full V1.0 data files (`data/*.json`), CI workflow, determinism/data-integrity tests, no-emoji gate, soak benchmark, and single-port HTTP+WS server verified. Windows LAN host verification blocked only by `veron-bridge` auth (`authorized: false`). — `verified-this-turn` — Next milestone: M1 Vertical Slice.
+- **2026-11-30** — Milestone M1 (Vertical Slice) complete locally and pushed to `main`. Shared deterministic Mars terrain + biomes, 64-chunk greedy voxel mesher in a Web Worker, procedural voxel generators (L1–L3), interactive WebGL2 camera/picking/ghost build/footprints/cable overlay, server-authoritative power grid + A* courier rovers + production buffers + co-op chat/cursors/pings all verified. Windows LAN host verification still blocked by `veron-bridge` auth (`authorized: false`). — `verified-this-turn` — Next milestone: M2 Survival Loop, Colonists & Saves.
 
 ## Active Decisions
 
@@ -42,4 +42,5 @@
 ## Verification Log
 
 - **2026-11-30** — Checked local Node `v24.22.1`, npm `11.19.1`, `corepack pnpm` `12.23.0`, and `veron-bridge veron-status` (online, unauthorized). Source: `verified-this-turn`.
-- **2026-11-30** — Verified full M0 gate: `typecheck` (3 packages), `lint` (ESLint + no-emoji check), `test` (3 files, 9 tests passing: coords, data integrity, determinism, permissions, save/load round-trip), `build` (`shared` + `server` + `client`), `bench` (3000 ticks, p95 0.0005 ms), and live HTTP+WebSocket smoke test (`/api/health`, `/api/lan`, `/`, `/ws`). Source: `verified-this-turn`.
+- **2026-11-30** — Verified full M0 gate: `typecheck` (3 packages), `lint` (ESLint + no-emoji check), `test` (3 files, 9 tests passing), `build`, `bench`, and HTTP+WS smoke test. Source: `verified-this-turn`.
+- **2026-11-30** — Verified full M1 gate: `typecheck` (3 packages), `lint` (ESLint + no-emoji check), `test` (6 files, 15 tests passing: coords, data integrity, A*, power grid, greedy mesher, physical rover hauling, save/load bit-identical determinism), `build` (including `mesher.worker` bundle), `bench` (3000 ticks, p95 0.112 ms), and live 2-client WebSocket multiplayer smoke test (build sync, cables, rovers, chat, world ping). Source: `verified-this-turn`.

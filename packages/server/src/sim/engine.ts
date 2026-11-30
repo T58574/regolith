@@ -3,19 +3,31 @@ import {
   GRID_SIZE_CELLS,
   Mulberry32,
   SAVE_SCHEMA_VERSION,
+  SIM_TICK_HZ,
   WORLD_PRESETS,
   cellKey,
+  generateMarsTerrain,
+  getBiomeAt,
   isFootprintInBounds,
+  type BuildingSnapshot,
+  type BuildingStatusReason,
   type ClientIntent,
   type ColonistRole,
+  type GridCoord,
+  type MarsTerrain,
+  type PowerCableSegment,
+  type PowerStats,
   type ResourceAmountMap,
   type ResourceId,
+  type RobotSnapshot,
   type SaveFile,
   type SimSnapshotSummary,
   type SpeedMultiplier,
   type WorldPresetId,
 } from "@marscolony/shared";
 import type { GameDataBundle } from "../dataLoader.js";
+import { findGridPath, findNearestAdjacentCell } from "./astar.js";
+import { solvePowerGrid } from "./power.js";
 
 export interface BuildingEntity {
   id: number;
@@ -25,6 +37,26 @@ export interface BuildingEntity {
   level: 1 | 2 | 3;
   hp: number;
   ownerId: string;
+  online: boolean;
+  efficiency: number;
+  statusReason: BuildingStatusReason;
+  inputBuffer: ResourceAmountMap;
+  outputBuffer: ResourceAmountMap;
+}
+
+export interface RobotEntity {
+  id: number;
+  defId: string;
+  x: number;
+  y: number;
+  heading: number;
+  ownerId: string;
+  state: "idle" | "to_pickup" | "to_dropoff";
+  cargoResource: ResourceId | null;
+  cargoAmount: number;
+  jobSourceId: number | null;
+  jobDestId: number | null;
+  path: GridCoord[];
 }
 
 export interface ColonistEntity {
@@ -58,32 +90,56 @@ const INITIAL_RESOURCES: ResourceAmountMap = {
   oxygen: 80,
   nitrogen: 30,
   food: 60,
-  iron: 120,
-  silicon: 80,
-  aluminum: 50,
-  rare_metals: 20,
-  electronics: 24,
+  iron: 160,
+  silicon: 110,
+  aluminum: 70,
+  rare_metals: 24,
+  electronics: 28,
   fuel: 20,
   rare_ore: 0,
 };
+
+function sumBuffer(buf: ResourceAmountMap): number {
+  let total = 0;
+  for (const v of Object.values(buf)) {
+    total += v ?? 0;
+  }
+  return total;
+}
+
+function levelThroughputMult(level: 1 | 2 | 3): number {
+  return level === 1 ? 1 : level === 2 ? 1.4 : 1.85;
+}
 
 export class SimEngine {
   readonly data: GameDataBundle;
   readonly seed: number;
   readonly preset: WorldPresetId;
+  readonly terrain: MarsTerrain;
   private prng: Mulberry32;
   private tick = 0;
   private nextEntityId = 1;
   private speed: SpeedMultiplier = 1;
+  private batteryKwh = 160;
   private resources: Record<ResourceId, number>;
   private buildings = new Map<number, BuildingEntity>();
   private occupiedCells = new Map<number, number>();
+  private robots = new Map<number, RobotEntity>();
   private colonists = new Map<number, ColonistEntity>();
+  private cables: PowerCableSegment[] = [];
+  private powerStats: PowerStats = {
+    supplyKw: 25,
+    demandKw: 0,
+    batteryKwh: 160,
+    batteryMaxKwh: 200,
+    brownoutRatio: 1,
+  };
 
   constructor(data: GameDataBundle, seed = 2049, preset: WorldPresetId = "standard_lan") {
     this.data = data;
     this.seed = seed >>> 0;
     this.preset = preset;
+    this.terrain = generateMarsTerrain(this.seed);
     this.prng = new Mulberry32(this.seed);
     this.resources = {
       regolith: INITIAL_RESOURCES.regolith ?? 0,
@@ -102,6 +158,7 @@ export class SimEngine {
     };
 
     this.spawnInitialColony();
+    this.refreshPowerGrid(false);
   }
 
   private spawnInitialColony(): void {
@@ -111,6 +168,10 @@ export class SimEngine {
     }
     const center = Math.floor(GRID_SIZE_CELLS / 2) - 1;
     this.placeBuildingInternal("hope_shuttle", center, center, "colony");
+
+    // Spawn 2 initial Mk I courier rovers outside Hope
+    this.spawnRobotInternal("rover_mk1", center - 1, center + 1, "colony");
+    this.spawnRobotInternal("rover_mk1", center + 2, center + 1, "colony");
 
     for (const c of STARTING_COLONISTS) {
       const id = this.nextEntityId++;
@@ -143,6 +204,11 @@ export class SimEngine {
       level: 1,
       hp: def.maxHp,
       ownerId,
+      online: true,
+      efficiency: 1,
+      statusReason: "ok",
+      inputBuffer: {},
+      outputBuffer: {},
     };
     this.buildings.set(id, entity);
     const [w, h] = def.footprint;
@@ -154,12 +220,88 @@ export class SimEngine {
     return entity;
   }
 
+  private spawnRobotInternal(
+    defId: string,
+    x: number,
+    y: number,
+    ownerId: string,
+  ): RobotEntity {
+    const id = this.nextEntityId++;
+    const robot: RobotEntity = {
+      id,
+      defId,
+      x,
+      y,
+      heading: 0,
+      ownerId,
+      state: "idle",
+      cargoResource: null,
+      cargoAmount: 0,
+      jobSourceId: null,
+      jobDestId: null,
+      path: [],
+    };
+    this.robots.set(id, robot);
+    return robot;
+  }
+
   getTick(): number {
     return this.tick;
   }
 
   getSpeed(): SpeedMultiplier {
     return this.speed;
+  }
+
+  isDaytime(): boolean {
+    const presetCfg = WORLD_PRESETS[this.preset];
+    const solProgress = (this.tick % presetCfg.ticksPerSol) / presetCfg.ticksPerSol;
+    return solProgress < presetCfg.dayRatio;
+  }
+
+  private refreshPowerGrid(advanceBattery = true): void {
+    const inputs = [...this.buildings.values()].map((b) => ({
+      id: b.id,
+      def: this.data.buildingsById.get(b.defId)!,
+      x: b.x,
+      y: b.y,
+      level: b.level,
+      hp: b.hp,
+    }));
+    const solved = solvePowerGrid(inputs, this.isDaytime(), this.batteryKwh);
+    if (advanceBattery) {
+      this.batteryKwh = solved.nextBatteryKwh;
+    }
+    this.cables = solved.cables;
+    this.powerStats = advanceBattery
+      ? solved.stats
+      : { ...solved.stats, batteryKwh: Number(this.batteryKwh.toFixed(1)) };
+
+    const isDay = this.isDaytime();
+    for (const b of this.buildings.values()) {
+      const def = this.data.buildingsById.get(b.defId)!;
+      const node = solved.nodes.get(b.id);
+      const connected = node?.connected ?? false;
+      const hpRatio = Math.max(0, Math.min(1, b.hp / def.maxHp));
+
+      if (!connected) {
+        b.online = false;
+        b.efficiency = 0;
+        b.statusReason = "no_power_link";
+      } else if (def.daylightOnly && !isDay) {
+        b.online = true;
+        b.efficiency = 0;
+        b.statusReason = "night_solar";
+      } else if (def.powerKw < 0 && solved.stats.brownoutRatio < 0.999) {
+        b.online = true;
+        b.efficiency = Number((solved.stats.brownoutRatio * hpRatio).toFixed(3));
+        b.statusReason = "brownout";
+      } else {
+        b.online = true;
+        b.efficiency = Number(hpRatio.toFixed(3));
+        b.statusReason = "ok";
+      }
+    }
   }
 
   applyIntent(playerId: string, isHost: boolean, intent: ClientIntent): IntentResult {
@@ -182,8 +324,13 @@ export class SimEngine {
         }
         for (let dy = 0; dy < h; dy++) {
           for (let dx = 0; dx < w; dx++) {
-            if (this.occupiedCells.has(cellKey(intent.x + dx, intent.y + dy))) {
+            const cx = intent.x + dx;
+            const cy = intent.y + dy;
+            if (this.occupiedCells.has(cellKey(cx, cy))) {
               return { ok: false, reason: "cell_occupied" };
+            }
+            if (def.requiredBiomes && !def.requiredBiomes.includes(getBiomeAt(this.terrain, cx, cy))) {
+              return { ok: false, reason: "invalid_biome" };
             }
           }
         }
@@ -198,6 +345,30 @@ export class SimEngine {
           this.resources[id] = Number(((this.resources[id] ?? 0) - (amount ?? 0)).toFixed(4));
         }
         this.placeBuildingInternal(def.id, intent.x, intent.y, playerId);
+        this.refreshPowerGrid(false);
+        return { ok: true };
+      }
+      case "upgrade": {
+        const entity = this.buildings.get(intent.entityId);
+        if (!entity) return { ok: false, reason: "entity_not_found" };
+        if (entity.defId === "hope_shuttle") return { ok: false, reason: "cannot_upgrade_hope" };
+        if (entity.level >= 3) return { ok: false, reason: "already_max_level" };
+        const def = this.data.buildingsById.get(entity.defId)!;
+        const mult = entity.level === 1 ? 0.35 : 0.45;
+        for (const [resKey, baseAmt] of Object.entries(def.cost)) {
+          const id = resKey as ResourceId;
+          const req = Math.ceil((baseAmt ?? 0) * mult);
+          if ((this.resources[id] ?? 0) < req) {
+            return { ok: false, reason: `insufficient_${id}` };
+          }
+        }
+        for (const [resKey, baseAmt] of Object.entries(def.cost)) {
+          const id = resKey as ResourceId;
+          const req = Math.ceil((baseAmt ?? 0) * mult);
+          this.resources[id] = Number(((this.resources[id] ?? 0) - req).toFixed(4));
+        }
+        entity.level = (entity.level + 1) as 2 | 3;
+        this.refreshPowerGrid(false);
         return { ok: true };
       }
       case "demolish": {
@@ -219,6 +390,16 @@ export class SimEngine {
           }
         }
         this.buildings.delete(entity.id);
+        // Cancel any robot jobs pointing at demolished building
+        for (const r of this.robots.values()) {
+          if (r.jobSourceId === entity.id || r.jobDestId === entity.id) {
+            r.state = "idle";
+            r.jobSourceId = null;
+            r.jobDestId = null;
+            r.path = [];
+          }
+        }
+        this.refreshPowerGrid(false);
         return { ok: true };
       }
       default:
@@ -226,14 +407,284 @@ export class SimEngine {
     }
   }
 
+  private stepProduction(): void {
+    const ticksPerSol = WORLD_PRESETS[this.preset].ticksPerSol;
+    const sorted = [...this.buildings.values()].sort((a, b) => a.id - b.id);
+
+    for (const b of sorted) {
+      const def = this.data.buildingsById.get(b.defId)!;
+      const outEntries = Object.entries(def.outputsPerSol);
+      if (outEntries.length === 0) continue;
+      if (!b.online || b.efficiency <= 0) continue;
+
+      const cap = def.bufferCapacity * levelThroughputMult(b.level);
+      if (sumBuffer(b.outputBuffer) >= cap) {
+        b.statusReason = "output_full";
+        continue;
+      }
+
+      const scale = (levelThroughputMult(b.level) * b.efficiency) / ticksPerSol;
+      const inEntries = Object.entries(def.inputsPerSol);
+
+      // Verify input buffer has required ingredients for processors
+      let hasInputs = true;
+      for (const [resKey, perSol] of inEntries) {
+        const resId = resKey as ResourceId;
+        const needed = (perSol ?? 0) * scale;
+        if ((b.inputBuffer[resId] ?? 0) < needed) {
+          hasInputs = false;
+          break;
+        }
+      }
+      if (!hasInputs) {
+        b.statusReason = "missing_input";
+        continue;
+      }
+
+      for (const [resKey, perSol] of inEntries) {
+        const resId = resKey as ResourceId;
+        const needed = (perSol ?? 0) * scale;
+        b.inputBuffer[resId] = Number(Math.max(0, (b.inputBuffer[resId] ?? 0) - needed).toFixed(4));
+      }
+
+      for (const [resKey, perSol] of outEntries) {
+        const resId = resKey as ResourceId;
+        const produced = (perSol ?? 0) * scale;
+        const room = Math.max(0, cap - sumBuffer(b.outputBuffer));
+        const added = Math.min(room, produced);
+        b.outputBuffer[resId] = Number(((b.outputBuffer[resId] ?? 0) + added).toFixed(4));
+      }
+    }
+  }
+
+  private findDepotTarget(fromX: number, fromY: number): BuildingEntity | null {
+    let best: BuildingEntity | null = null;
+    let bestDist = Infinity;
+    for (const b of this.buildings.values()) {
+      if (b.defId !== "storage_depot" && b.defId !== "hope_shuttle") continue;
+      const d = Math.hypot(b.x - fromX, b.y - fromY);
+      if (d < bestDist || (d === bestDist && best && b.id < best.id)) {
+        bestDist = d;
+        best = b;
+      }
+    }
+    return best;
+  }
+
+  private stepRobots(): void {
+    const blocked = new Set<number>(this.occupiedCells.keys());
+    const sortedRobots = [...this.robots.values()].sort((a, b) => a.id - b.id);
+    const sortedBuildings = [...this.buildings.values()].sort((a, b) => a.id - b.id);
+
+    for (const r of sortedRobots) {
+      const rDef = this.data.robotsById.get(r.defId);
+      if (!rDef) continue;
+
+      // 1. Dispatch idle robots to physical haul jobs
+      if (r.state === "idle") {
+        // If robot already holds leftover cargo, haul it to a depot
+        if (r.cargoResource && r.cargoAmount > 0.1) {
+          const depot = this.findDepotTarget(r.x, r.y);
+          if (depot) {
+            const dDef = this.data.buildingsById.get(depot.defId)!;
+            const adj = findNearestAdjacentCell(
+              r.x,
+              r.y,
+              depot.x,
+              depot.y,
+              dDef.footprint[0],
+              dDef.footprint[1],
+              blocked,
+            );
+            if (adj) {
+              r.jobDestId = depot.id;
+              r.state = "to_dropoff";
+              r.path = findGridPath(r.x, r.y, adj.x, adj.y, blocked);
+            }
+          }
+          continue;
+        }
+
+        // Priority A: deliver from extractor/processor outputBuffer (>= 2 units)
+        let bestSource: BuildingEntity | null = null;
+        let bestRes: ResourceId | null = null;
+        let bestAmt = 0;
+
+        for (const b of sortedBuildings) {
+          for (const [resKey, amt] of Object.entries(b.outputBuffer)) {
+            if ((amt ?? 0) >= 2 && (amt ?? 0) > bestAmt) {
+              bestAmt = amt ?? 0;
+              bestSource = b;
+              bestRes = resKey as ResourceId;
+            }
+          }
+        }
+
+        // Priority B: feed an online processor missing input from global depot stock
+        if (!bestSource) {
+          for (const b of sortedBuildings) {
+            const bDef = this.data.buildingsById.get(b.defId)!;
+            if (!b.online) continue;
+            for (const [resKey] of Object.entries(bDef.inputsPerSol)) {
+              const resId = resKey as ResourceId;
+              const currentIn = b.inputBuffer[resId] ?? 0;
+              const depot = this.findDepotTarget(b.x, b.y);
+              if (currentIn < 10 && depot && (this.resources[resId] ?? 0) >= 4) {
+                const dDef = this.data.buildingsById.get(depot.defId)!;
+                const adj = findNearestAdjacentCell(
+                  r.x,
+                  r.y,
+                  depot.x,
+                  depot.y,
+                  dDef.footprint[0],
+                  dDef.footprint[1],
+                  blocked,
+                );
+                if (adj) {
+                  r.jobSourceId = depot.id;
+                  r.jobDestId = b.id;
+                  r.cargoResource = resId;
+                  r.state = "to_pickup";
+                  r.path = findGridPath(r.x, r.y, adj.x, adj.y, blocked);
+                  break;
+                }
+              }
+            }
+            if (r.state !== "idle") break;
+          }
+          continue;
+        }
+
+        if (bestSource && bestRes) {
+          // Prefer delivering directly to a processor that consumes bestRes; else nearest depot
+          let dest: BuildingEntity | null = null;
+          for (const b of sortedBuildings) {
+            if (b.id === bestSource.id || !b.online) continue;
+            const bDef = this.data.buildingsById.get(b.defId)!;
+            if ((bDef.inputsPerSol[bestRes] ?? 0) > 0 && (b.inputBuffer[bestRes] ?? 0) < bDef.bufferCapacity * 0.7) {
+              dest = b;
+              break;
+            }
+          }
+          if (!dest) {
+            dest = this.findDepotTarget(bestSource.x, bestSource.y);
+          }
+          if (dest) {
+            const sDef = this.data.buildingsById.get(bestSource.defId)!;
+            const adj = findNearestAdjacentCell(
+              r.x,
+              r.y,
+              bestSource.x,
+              bestSource.y,
+              sDef.footprint[0],
+              sDef.footprint[1],
+              blocked,
+            );
+            if (adj) {
+              r.jobSourceId = bestSource.id;
+              r.jobDestId = dest.id;
+              r.cargoResource = bestRes;
+              r.state = "to_pickup";
+              r.path = findGridPath(r.x, r.y, adj.x, adj.y, blocked);
+            }
+          }
+        }
+      }
+
+      // 2. Move along A* path
+      const stepDist = rDef.speedCellsPerSec / SIM_TICK_HZ;
+      if (r.path.length > 0) {
+        const nextNode = r.path[0]!;
+        const dx = nextNode.x - r.x;
+        const dy = nextNode.y - r.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist <= stepDist) {
+          r.x = nextNode.x;
+          r.y = nextNode.y;
+          r.path.shift();
+        } else {
+          r.x = Number((r.x + (dx / dist) * stepDist).toFixed(4));
+          r.y = Number((r.y + (dy / dist) * stepDist).toFixed(4));
+          r.heading = Number(Math.atan2(dy, dx).toFixed(3));
+        }
+      }
+
+      // 3. Arrival actions
+      if (r.path.length === 0 && r.state === "to_pickup") {
+        const src = r.jobSourceId ? this.buildings.get(r.jobSourceId) : null;
+        const dst = r.jobDestId ? this.buildings.get(r.jobDestId) : null;
+        const resId = r.cargoResource;
+        if (!src || !dst || !resId) {
+          r.state = "idle";
+          r.cargoResource = null;
+          continue;
+        }
+        const isDepotSource = src.defId === "storage_depot" || src.defId === "hope_shuttle";
+        if (isDepotSource) {
+          const avail = this.resources[resId] ?? 0;
+          const take = Math.min(rDef.cargoCapacity, avail);
+          this.resources[resId] = Number((avail - take).toFixed(4));
+          r.cargoAmount = Number(take.toFixed(4));
+        } else {
+          const avail = src.outputBuffer[resId] ?? 0;
+          const take = Math.min(rDef.cargoCapacity, avail);
+          src.outputBuffer[resId] = Number((avail - take).toFixed(4));
+          r.cargoAmount = Number(take.toFixed(4));
+        }
+
+        if (r.cargoAmount <= 0.01) {
+          r.state = "idle";
+          r.cargoResource = null;
+          r.cargoAmount = 0;
+          continue;
+        }
+
+        const dDef = this.data.buildingsById.get(dst.defId)!;
+        const adj = findNearestAdjacentCell(
+          r.x,
+          r.y,
+          dst.x,
+          dst.y,
+          dDef.footprint[0],
+          dDef.footprint[1],
+          blocked,
+        );
+        if (adj) {
+          r.state = "to_dropoff";
+          r.path = findGridPath(r.x, r.y, adj.x, adj.y, blocked);
+        } else {
+          r.state = "idle";
+        }
+      } else if (r.path.length === 0 && r.state === "to_dropoff") {
+        const dst = r.jobDestId ? this.buildings.get(r.jobDestId) : null;
+        const resId = r.cargoResource;
+        if (dst && resId && r.cargoAmount > 0) {
+          const isDepot = dst.defId === "storage_depot" || dst.defId === "hope_shuttle";
+          if (isDepot) {
+            this.resources[resId] = Number(((this.resources[resId] ?? 0) + r.cargoAmount).toFixed(4));
+          } else {
+            dst.inputBuffer[resId] = Number(((dst.inputBuffer[resId] ?? 0) + r.cargoAmount).toFixed(4));
+          }
+        }
+        r.cargoResource = null;
+        r.cargoAmount = 0;
+        r.jobSourceId = null;
+        r.jobDestId = null;
+        r.state = "idle";
+      }
+    }
+  }
+
   /** Advances the simulation by exactly one deterministic 10 Hz tick. */
   step(): void {
     this.tick += 1;
-    // Consume one deterministic PRNG draw per sol boundary for future weather/event rolls.
     const ticksPerSol = WORLD_PRESETS[this.preset].ticksPerSol;
     if (this.tick % ticksPerSol === 0) {
       this.prng.next();
     }
+    this.refreshPowerGrid();
+    this.stepProduction();
+    this.stepRobots();
   }
 
   getSummary(): SimSnapshotSummary {
@@ -247,6 +698,41 @@ export class SimEngine {
       if (c.alive) aliveColonists++;
     }
 
+    const buildings: BuildingSnapshot[] = [...this.buildings.values()]
+      .sort((a, b) => a.id - b.id)
+      .map((b) => {
+        const def = this.data.buildingsById.get(b.defId)!;
+        return {
+          id: b.id,
+          defId: b.defId,
+          x: b.x,
+          y: b.y,
+          level: b.level,
+          hp: b.hp,
+          maxHp: def.maxHp,
+          ownerId: b.ownerId,
+          online: b.online,
+          efficiency: b.efficiency,
+          statusReason: b.statusReason,
+          inputBuffer: { ...b.inputBuffer },
+          outputBuffer: { ...b.outputBuffer },
+        };
+      });
+
+    const robots: RobotSnapshot[] = [...this.robots.values()]
+      .sort((a, b) => a.id - b.id)
+      .map((r) => ({
+        id: r.id,
+        defId: r.defId,
+        x: r.x,
+        y: r.y,
+        heading: r.heading,
+        state: r.state,
+        cargoResource: r.cargoResource,
+        cargoAmount: r.cargoAmount,
+        ownerId: r.ownerId,
+      }));
+
     return {
       tick: this.tick,
       sol,
@@ -258,11 +744,16 @@ export class SimEngine {
       buildingCount: this.buildings.size,
       colonistCount: aliveColonists,
       resources: { ...this.resources },
+      power: { ...this.powerStats },
+      buildings,
+      robots,
+      cables: this.cables,
     };
   }
 
   toSave(savedAtIso: string): SaveFile {
     const buildings = [...this.buildings.values()].sort((a, b) => a.id - b.id);
+    const robots = [...this.robots.values()].sort((a, b) => a.id - b.id);
     const colonists = [...this.colonists.values()].sort((a, b) => a.id - b.id);
     return {
       schemaVersion: SAVE_SCHEMA_VERSION,
@@ -274,8 +765,33 @@ export class SimEngine {
         prngState: this.prng.getState(),
         nextEntityId: this.nextEntityId,
         speed: this.speed,
+        batteryKwh: this.batteryKwh,
         resources: { ...this.resources },
-        buildings: buildings.map((b) => ({ ...b })),
+        buildings: buildings.map((b) => ({
+          id: b.id,
+          defId: b.defId,
+          x: b.x,
+          y: b.y,
+          level: b.level,
+          hp: b.hp,
+          ownerId: b.ownerId,
+          inputBuffer: { ...b.inputBuffer },
+          outputBuffer: { ...b.outputBuffer },
+        })),
+        robots: robots.map((r) => ({
+          id: r.id,
+          defId: r.defId,
+          x: r.x,
+          y: r.y,
+          heading: r.heading,
+          ownerId: r.ownerId,
+          state: r.state,
+          cargoResource: r.cargoResource,
+          cargoAmount: r.cargoAmount,
+          jobSourceId: r.jobSourceId,
+          jobDestId: r.jobDestId,
+          path: r.path.map((pt) => ({ x: pt.x, y: pt.y })),
+        })),
         colonists: colonists.map((c) => ({ ...c })),
       },
     };
@@ -287,8 +803,10 @@ export class SimEngine {
     engine.prng.setState(save.world.prngState);
     engine.nextEntityId = save.world.nextEntityId;
     engine.speed = save.world.speed;
+    engine.batteryKwh = save.world.batteryKwh;
     engine.buildings.clear();
     engine.occupiedCells.clear();
+    engine.robots.clear();
     engine.colonists.clear();
 
     for (const key of Object.keys(engine.resources) as ResourceId[]) {
@@ -298,7 +816,14 @@ export class SimEngine {
     for (const b of save.world.buildings) {
       const def = data.buildingsById.get(b.defId);
       if (!def) throw new Error(`Save references unknown building "${b.defId}"`);
-      engine.buildings.set(b.id, { ...b });
+      engine.buildings.set(b.id, {
+        ...b,
+        online: true,
+        efficiency: 1,
+        statusReason: "ok",
+        inputBuffer: { ...b.inputBuffer },
+        outputBuffer: { ...b.outputBuffer },
+      });
       const [w, h] = def.footprint;
       for (let dy = 0; dy < h; dy++) {
         for (let dx = 0; dx < w; dx++) {
@@ -307,10 +832,18 @@ export class SimEngine {
       }
     }
 
+    for (const r of save.world.robots) {
+      engine.robots.set(r.id, {
+        ...r,
+        path: r.path.map((pt) => ({ x: pt.x, y: pt.y })),
+      });
+    }
+
     for (const c of save.world.colonists) {
       engine.colonists.set(c.id, { ...c });
     }
 
+    engine.refreshPowerGrid(false);
     return engine;
   }
 

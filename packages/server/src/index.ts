@@ -4,6 +4,7 @@ import http from "node:http";
 import path from "node:path";
 import { WebSocketServer, type WebSocket } from "ws";
 import {
+  CHAT_RATE_LIMIT_PER_SEC,
   ClientIntentSchema,
   MAX_PLAYERS,
   PLAYER_COLORS,
@@ -21,6 +22,9 @@ interface ConnectedPlayer {
   color: PlayerColor;
   isHost: boolean;
   reconnectToken: string;
+  cursorX: number | null;
+  cursorY: number | null;
+  chatTimestamps: number[];
   socket: WebSocket;
 }
 
@@ -45,6 +49,15 @@ const clientDistDir = path.join(resolveRepoRoot(), "packages", "client", "dist")
 function sendJson(ws: WebSocket, msg: ServerMessage): void {
   if (ws.readyState === ws.OPEN) {
     ws.send(JSON.stringify(msg));
+  }
+}
+
+function broadcast(msg: ServerMessage): void {
+  const encoded = JSON.stringify(msg);
+  for (const p of players.values()) {
+    if (p.socket.readyState === p.socket.OPEN) {
+      p.socket.send(encoded);
+    }
   }
 }
 
@@ -84,7 +97,9 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  const safeRel = path.normalize(reqUrl.pathname === "/" ? "/index.html" : reqUrl.pathname).replace(/^(\.\.[/\\])+/, "");
+  const safeRel = path
+    .normalize(reqUrl.pathname === "/" ? "/index.html" : reqUrl.pathname)
+    .replace(/^(\.\.[/\\])+/, "");
   let filePath = path.join(clientDistDir, safeRel);
   if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
     filePath = path.join(clientDistDir, "index.html");
@@ -112,6 +127,9 @@ wss.on("connection", (ws) => {
     color: pickAvailableColor(),
     isHost,
     reconnectToken,
+    cursorX: null,
+    cursorY: null,
+    chatTimestamps: [],
     socket: ws,
   };
   players.set(playerId, player);
@@ -135,6 +153,43 @@ wss.on("connection", (ws) => {
         sendJson(ws, { type: "intent_ack", seq: parsed.seq, ok: true });
         return;
       }
+      if (parsed.type === "cursor") {
+        player.cursorX = parsed.x;
+        player.cursorY = parsed.y;
+        return;
+      }
+      if (parsed.type === "ping_world") {
+        broadcast({
+          type: "world_ping",
+          playerId: player.id,
+          color: player.color,
+          x: parsed.x,
+          y: parsed.y,
+          tick: sim.getTick(),
+        });
+        sendJson(ws, { type: "intent_ack", seq: parsed.seq, ok: true });
+        return;
+      }
+      if (parsed.type === "chat") {
+        const now = Date.now();
+        player.chatTimestamps = player.chatTimestamps.filter((ts) => now - ts < 1000);
+        if (player.chatTimestamps.length >= CHAT_RATE_LIMIT_PER_SEC) {
+          sendJson(ws, { type: "intent_ack", seq: parsed.seq, ok: false, reason: "chat_rate_limit" });
+          return;
+        }
+        player.chatTimestamps.push(now);
+        broadcast({
+          type: "chat_broadcast",
+          playerId: player.id,
+          name: player.name,
+          color: player.color,
+          text: parsed.text.trim(),
+          tick: sim.getTick(),
+        });
+        sendJson(ws, { type: "intent_ack", seq: parsed.seq, ok: true });
+        return;
+      }
+
       const result = sim.applyIntent(player.id, player.isHost, parsed);
       sendJson(ws, { type: "intent_ack", seq: parsed.seq, ok: result.ok, reason: result.reason });
     } catch {
@@ -165,20 +220,16 @@ setInterval(() => {
     name: p.name,
     color: p.color,
     isHost: p.isHost,
+    cursorX: p.cursorX,
+    cursorY: p.cursorY,
   }));
 
-  const payload: ServerMessage = {
+  broadcast({
     type: "snapshot",
     snapshot: summary,
     players: playerList,
     serverTickMs: lastTickMs,
-  };
-  const encoded = JSON.stringify(payload);
-  for (const p of players.values()) {
-    if (p.socket.readyState === p.socket.OPEN) {
-      p.socket.send(encoded);
-    }
-  }
+  });
 }, SIM_TICK_MS);
 
 server.listen(PORT, HOST, () => {

@@ -165,6 +165,64 @@ export const ColonistRoleSchema = z.enum([
 ]);
 export type ColonistRole = z.infer<typeof ColonistRoleSchema>;
 
+export const BuildingStatusReasonSchema = z.enum([
+  "ok",
+  "no_power_link",
+  "brownout",
+  "night_solar",
+  "output_full",
+  "missing_input",
+]);
+export type BuildingStatusReason = z.infer<typeof BuildingStatusReasonSchema>;
+
+export const BuildingSnapshotSchema = z.object({
+  id: z.number().int().positive(),
+  defId: z.string(),
+  x: z.number().int(),
+  y: z.number().int(),
+  level: z.union([z.literal(1), z.literal(2), z.literal(3)]),
+  hp: z.number().nonnegative(),
+  maxHp: z.number().positive(),
+  ownerId: z.string(),
+  online: z.boolean(),
+  efficiency: z.number().min(0).max(2),
+  statusReason: BuildingStatusReasonSchema,
+  inputBuffer: ResourceAmountMapSchema,
+  outputBuffer: ResourceAmountMapSchema,
+});
+export type BuildingSnapshot = z.infer<typeof BuildingSnapshotSchema>;
+
+export const RobotSnapshotSchema = z.object({
+  id: z.number().int().positive(),
+  defId: z.string(),
+  x: z.number(),
+  y: z.number(),
+  heading: z.number(),
+  state: z.enum(["idle", "to_pickup", "to_dropoff"]),
+  cargoResource: ResourceIdSchema.nullable(),
+  cargoAmount: z.number().nonnegative(),
+  ownerId: z.string(),
+});
+export type RobotSnapshot = z.infer<typeof RobotSnapshotSchema>;
+
+export const PowerCableSegmentSchema = z.object({
+  fromX: z.number(),
+  fromY: z.number(),
+  toX: z.number(),
+  toY: z.number(),
+  lossPct: z.number().min(0).max(100),
+});
+export type PowerCableSegment = z.infer<typeof PowerCableSegmentSchema>;
+
+export const PowerStatsSchema = z.object({
+  supplyKw: z.number().nonnegative(),
+  demandKw: z.number().nonnegative(),
+  batteryKwh: z.number().nonnegative(),
+  batteryMaxKwh: z.number().nonnegative(),
+  brownoutRatio: z.number().min(0).max(1),
+});
+export type PowerStats = z.infer<typeof PowerStatsSchema>;
+
 export const ClientIntentSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("hello"),
@@ -187,9 +245,26 @@ export const ClientIntentSchema = z.discriminatedUnion("type", [
     blueprint: z.boolean().optional(),
   }),
   z.object({
+    type: z.literal("upgrade"),
+    seq: z.number().int().nonnegative(),
+    entityId: z.number().int().positive(),
+  }),
+  z.object({
     type: z.literal("demolish"),
     seq: z.number().int().nonnegative(),
     entityId: z.number().int().positive(),
+  }),
+  z.object({
+    type: z.literal("cursor"),
+    seq: z.number().int().nonnegative(),
+    x: z.number().int(),
+    y: z.number().int(),
+  }),
+  z.object({
+    type: z.literal("ping_world"),
+    seq: z.number().int().nonnegative(),
+    x: z.number().int(),
+    y: z.number().int(),
   }),
   z.object({
     type: z.literal("chat"),
@@ -210,8 +285,22 @@ export const SimSnapshotSummarySchema = z.object({
   buildingCount: z.number().int().nonnegative(),
   colonistCount: z.number().int().nonnegative(),
   resources: ResourceAmountMapSchema,
+  power: PowerStatsSchema,
+  buildings: z.array(BuildingSnapshotSchema),
+  robots: z.array(RobotSnapshotSchema),
+  cables: z.array(PowerCableSegmentSchema),
 });
 export type SimSnapshotSummary = z.infer<typeof SimSnapshotSummarySchema>;
+
+export const PlayerHudInfoSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  color: z.enum(PLAYER_COLORS),
+  isHost: z.boolean(),
+  cursorX: z.number().int().nullable(),
+  cursorY: z.number().int().nullable(),
+});
+export type PlayerHudInfo = z.infer<typeof PlayerHudInfoSchema>;
 
 export const ServerMessageSchema = z.discriminatedUnion("type", [
   z.object({
@@ -226,14 +315,7 @@ export const ServerMessageSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("snapshot"),
     snapshot: SimSnapshotSummarySchema,
-    players: z.array(
-      z.object({
-        id: z.string(),
-        name: z.string(),
-        color: z.enum(PLAYER_COLORS),
-        isHost: z.boolean(),
-      }),
-    ),
+    players: z.array(PlayerHudInfoSchema),
     serverTickMs: z.number().nonnegative(),
   }),
   z.object({
@@ -241,6 +323,22 @@ export const ServerMessageSchema = z.discriminatedUnion("type", [
     seq: z.number().int().nonnegative(),
     ok: z.boolean(),
     reason: z.string().optional(),
+  }),
+  z.object({
+    type: z.literal("chat_broadcast"),
+    playerId: z.string(),
+    name: z.string(),
+    color: z.enum(PLAYER_COLORS),
+    text: z.string(),
+    tick: z.number().int().nonnegative(),
+  }),
+  z.object({
+    type: z.literal("world_ping"),
+    playerId: z.string(),
+    color: z.enum(PLAYER_COLORS),
+    x: z.number().int(),
+    y: z.number().int(),
+    tick: z.number().int().nonnegative(),
   }),
 ]);
 export type ServerMessage = z.infer<typeof ServerMessageSchema>;
@@ -255,6 +353,7 @@ export const SaveFileSchema = z.object({
     prngState: z.number().int().nonnegative(),
     nextEntityId: z.number().int().positive(),
     speed: z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(4)]),
+    batteryKwh: z.number().nonnegative(),
     resources: ResourceAmountMapSchema,
     buildings: z.array(
       z.object({
@@ -265,6 +364,24 @@ export const SaveFileSchema = z.object({
         level: z.union([z.literal(1), z.literal(2), z.literal(3)]),
         hp: z.number().nonnegative(),
         ownerId: z.string(),
+        inputBuffer: ResourceAmountMapSchema,
+        outputBuffer: ResourceAmountMapSchema,
+      }),
+    ),
+    robots: z.array(
+      z.object({
+        id: z.number().int().positive(),
+        defId: z.string(),
+        x: z.number(),
+        y: z.number(),
+        heading: z.number(),
+        ownerId: z.string(),
+        state: z.enum(["idle", "to_pickup", "to_dropoff"]),
+        cargoResource: ResourceIdSchema.nullable(),
+        cargoAmount: z.number().nonnegative(),
+        jobSourceId: z.number().int().positive().nullable(),
+        jobDestId: z.number().int().positive().nullable(),
+        path: z.array(z.object({ x: z.number().int(), y: z.number().int() })),
       }),
     ),
     colonists: z.array(

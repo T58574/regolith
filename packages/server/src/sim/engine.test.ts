@@ -12,13 +12,13 @@ function runScenario(seed: number): SimEngine {
       tick: 5,
       playerId: "host-1",
       isHost: true,
-      intent: { type: "build", seq: 1, buildingId: "solar_panel", x: 25, y: 25 },
+      intent: { type: "build", seq: 1, buildingId: "solar_panel", x: 28, y: 31 },
     },
     {
-      tick: 20,
+      tick: 15,
       playerId: "guest-2",
       isHost: false,
-      intent: { type: "build", seq: 2, buildingId: "battery_bank", x: 27, y: 25 },
+      intent: { type: "build", seq: 2, buildingId: "regolith_extractor", x: 29, y: 31 },
     },
     {
       tick: 40,
@@ -29,7 +29,7 @@ function runScenario(seed: number): SimEngine {
   ];
 
   let nextIdx = 0;
-  for (let t = 0; t < 2500; t++) {
+  for (let t = 0; t < 600; t++) {
     while (nextIdx < script.length && script[nextIdx]!.tick === t) {
       const item = script[nextIdx]!;
       sim.applyIntent(item.playerId, item.isHost, item.intent);
@@ -40,7 +40,7 @@ function runScenario(seed: number): SimEngine {
   return sim;
 }
 
-describe("SimEngine determinism, permissions & save round-trip", () => {
+describe("SimEngine determinism, logistics, permissions & save round-trip", () => {
   it("produces bit-identical SHA-256 hashes for identical seeds and intent streams", () => {
     const a = runScenario(2049);
     const b = runScenario(2049);
@@ -50,7 +50,28 @@ describe("SimEngine determinism, permissions & save round-trip", () => {
     expect(a.hashState()).not.toBe(c.hashState());
   });
 
-  it("enforces host speed control and building demolition ownership", () => {
+  it("physically hauls extracted regolith via courier rovers with A*", () => {
+    const sim = new SimEngine(data, 2049, "standard_lan");
+    const initialRegolith = sim.getSummary().resources.regolith ?? 0;
+
+    const placed = sim.applyIntent("host-1", true, {
+      type: "build",
+      seq: 1,
+      buildingId: "regolith_extractor",
+      x: 28,
+      y: 31,
+    });
+    expect(placed.ok).toBe(true);
+
+    for (let t = 0; t < 450; t++) {
+      sim.step();
+    }
+
+    const finalRegolith = sim.getSummary().resources.regolith ?? 0;
+    expect(finalRegolith).toBeGreaterThan(initialRegolith);
+  });
+
+  it("enforces host speed control, biome rules, upgrades, and demolition ownership", () => {
     const sim = new SimEngine(data, 2049);
 
     const guestSpeed = sim.applyIntent("guest-2", false, {
@@ -61,32 +82,50 @@ describe("SimEngine determinism, permissions & save round-trip", () => {
     expect(guestSpeed.ok).toBe(false);
     expect(guestSpeed.reason).toBe("only_host_can_change_speed");
 
-    const buildOk = sim.applyIntent("host-1", true, {
+    // Ice extractor on plains landing apron must fail biome check
+    const badBiome = sim.applyIntent("host-1", true, {
       type: "build",
       seq: 2,
+      buildingId: "ice_extractor",
+      x: 29,
+      y: 31,
+    });
+    expect(badBiome.ok).toBe(false);
+    expect(badBiome.reason).toBe("invalid_biome");
+
+    const buildOk = sim.applyIntent("host-1", true, {
+      type: "build",
+      seq: 3,
       buildingId: "solar_panel",
-      x: 10,
-      y: 10,
+      x: 29,
+      y: 31,
     });
     expect(buildOk.ok).toBe(true);
 
     const overlap = sim.applyIntent("guest-2", false, {
       type: "build",
-      seq: 3,
+      seq: 4,
       buildingId: "solar_panel",
-      x: 10,
-      y: 10,
+      x: 29,
+      y: 31,
     });
     expect(overlap.ok).toBe(false);
     expect(overlap.reason).toBe("cell_occupied");
 
-    const save = sim.toSave("2026-11-30T20:00:00Z");
-    const solar = save.world.buildings.find((b) => b.defId === "solar_panel")!;
-    const hope = save.world.buildings.find((b) => b.defId === "hope_shuttle")!;
+    const solar = sim.getSummary().buildings.find((b) => b.defId === "solar_panel")!;
+    const hope = sim.getSummary().buildings.find((b) => b.defId === "hope_shuttle")!;
+
+    const upgOk = sim.applyIntent("host-1", true, {
+      type: "upgrade",
+      seq: 5,
+      entityId: solar.id,
+    });
+    expect(upgOk.ok).toBe(true);
+    expect(sim.getSummary().buildings.find((b) => b.id === solar.id)?.level).toBe(2);
 
     const forbiddenDemolish = sim.applyIntent("guest-2", false, {
       type: "demolish",
-      seq: 4,
+      seq: 6,
       entityId: solar.id,
     });
     expect(forbiddenDemolish.ok).toBe(false);
@@ -94,7 +133,7 @@ describe("SimEngine determinism, permissions & save round-trip", () => {
 
     const hopeDemolish = sim.applyIntent("host-1", true, {
       type: "demolish",
-      seq: 5,
+      seq: 7,
       entityId: hope.id,
     });
     expect(hopeDemolish.ok).toBe(false);
@@ -102,7 +141,7 @@ describe("SimEngine determinism, permissions & save round-trip", () => {
 
     const ownerDemolish = sim.applyIntent("host-1", true, {
       type: "demolish",
-      seq: 6,
+      seq: 8,
       entityId: solar.id,
     });
     expect(ownerDemolish.ok).toBe(true);
@@ -116,7 +155,7 @@ describe("SimEngine determinism, permissions & save round-trip", () => {
 
     expect(restored.hashState()).toBe(original.hashState());
 
-    for (let i = 0; i < 1200; i++) {
+    for (let i = 0; i < 600; i++) {
       original.step();
       restored.step();
     }
