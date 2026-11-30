@@ -1,0 +1,31 @@
+{
+  "name": "marscolony-game",
+  "version": "0.1.0",
+  "private": true,
+  "packageManager": "pnpm@12.23.0",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "dev": "concurrently -k -n server,client -c yellow,cyan \"node tools/run-ws.mjs --filter @marscolony/server dev\" \"node tools/run-ws.mjs --filter @marscolony/client dev\"",
+    "build": "node tools/run-ws.mjs --filter @marscolony/shared build && node tools/run-ws.mjs --filter @marscolony/server build && node tools/run-ws.mjs --filter @marscolony/client build",
+    "host": "node tools/run-ws.mjs --filter @marscolony/server start",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "node tools/run-ws.mjs --filter @marscolony/shared build && node tools/run-ws.mjs -r typecheck",
+    "lint": "eslint packages tools && node tools/check-no-emoji.mjs",
+    "lint:eslint": "eslint packages tools",
+    "lint:emoji": "node tools/check-no-emoji.mjs",
+    "bench": "tsx tools/bench-sim.ts"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.20.0",
+    "@types/node": "^22.13.0",
+    "concurrently": "^9.1.2",
+    "eslint": "^9.20.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.3",
+    "typescript-eslint": "^8.24.0",
+    "vitest": "^3.0.5"
+  }
+}

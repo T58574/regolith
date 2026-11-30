@@ -1,0 +1,66 @@
+[
+  {
+    "id": "perseverance",
+    "biomes": ["plains", "crater"],
+    "requiresDeepMine": false,
+    "scienceReward": 40,
+    "resourceCache": {},
+    "passiveBonus": { "stat": "robot_speed", "delta": 0.05 }
+  },
+  {
+    "id": "curiosity",
+    "biomes": ["dry_river"],
+    "requiresDeepMine": false,
+    "scienceReward": 35,
+    "resourceCache": {},
+    "passiveBonus": { "stat": "rtg_durability", "delta": 0.1 }
+  },
+  {
+    "id": "zhurong",
+    "biomes": ["plains", "dune"],
+    "requiresDeepMine": false,
+    "scienceReward": 30,
+    "resourceCache": {},
+    "passiveBonus": { "stat": "solar_storm_resistance", "delta": 0.1 }
+  },
+  {
+    "id": "mars_3",
+    "biomes": ["crater"],
+    "requiresDeepMine": false,
+    "scienceReward": 25,
+    "resourceCache": {},
+    "passiveBonus": { "stat": "science_rate", "delta": 0.05 }
+  },
+  {
+    "id": "exomars",
+    "biomes": ["ice_vein"],
+    "requiresDeepMine": true,
+    "scienceReward": 45,
+    "resourceCache": {},
+    "passiveBonus": { "stat": "ice_yield", "delta": 0.15 }
+  },
+  {
+    "id": "crashed_supply",
+    "biomes": ["plains", "dune", "rock"],
+    "requiresDeepMine": false,
+    "scienceReward": 15,
+    "resourceCache": { "iron": 60, "aluminum": 40, "electronics": 20 },
+    "passiveBonus": null
+  },
+  {
+    "id": "abandoned_outpost",
+    "biomes": ["rare_vein"],
+    "requiresDeepMine": true,
+    "scienceReward": 60,
+    "resourceCache": { "rare_metals": 25 },
+    "passiveBonus": { "stat": "habitat_mh_recovery", "delta": 0.08 }
+  },
+  {
+    "id": "soviet_probe",
+    "biomes": ["rock"],
+    "requiresDeepMine": false,
+    "scienceReward": 30,
+    "resourceCache": {},
+    "passiveBonus": { "stat": "storm_warning", "delta": 0.1 }
+  }
+]

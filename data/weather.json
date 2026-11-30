@@ -1,0 +1,50 @@
+[
+  {
+    "id": "dust_storm",
+    "baseWarningSols": 0.5,
+    "minDurationSols": 1.5,
+    "maxDurationSols": 3.0,
+    "solarMultiplier": 0.45,
+    "robotSpeedMultiplier": 0.85,
+    "electronicsFaultChancePerSol": 0.02,
+    "radiationPerSol": 0,
+    "buildingWearPerSol": 2,
+    "clearsFootprints": true
+  },
+  {
+    "id": "sand_storm",
+    "baseWarningSols": 0.4,
+    "minDurationSols": 1.0,
+    "maxDurationSols": 2.0,
+    "solarMultiplier": 0.15,
+    "robotSpeedMultiplier": 0.55,
+    "electronicsFaultChancePerSol": 0.06,
+    "radiationPerSol": 0,
+    "buildingWearPerSol": 8,
+    "clearsFootprints": true
+  },
+  {
+    "id": "magnetic_storm",
+    "baseWarningSols": 0.6,
+    "minDurationSols": 0.8,
+    "maxDurationSols": 1.5,
+    "solarMultiplier": 0.95,
+    "robotSpeedMultiplier": 0.75,
+    "electronicsFaultChancePerSol": 0.18,
+    "radiationPerSol": 4,
+    "buildingWearPerSol": 1,
+    "clearsFootprints": false
+  },
+  {
+    "id": "solar_flare",
+    "baseWarningSols": 0.3,
+    "minDurationSols": 0.5,
+    "maxDurationSols": 1.0,
+    "solarMultiplier": 1.1,
+    "robotSpeedMultiplier": 0.9,
+    "electronicsFaultChancePerSol": 0.22,
+    "radiationPerSol": 35,
+    "buildingWearPerSol": 4,
+    "clearsFootprints": false
+  }
+]

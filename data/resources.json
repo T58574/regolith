@@ -1,0 +1,15 @@
+[
+  { "id": "regolith", "category": "raw", "color": "#b87a52", "icon": "res_regolith" },
+  { "id": "ice", "category": "raw", "color": "#9ecae1", "icon": "res_ice" },
+  { "id": "rare_ore", "category": "raw", "color": "#8c6bb1", "icon": "res_rare_ore" },
+  { "id": "water", "category": "fluid", "color": "#4f9fd6", "icon": "res_water" },
+  { "id": "oxygen", "category": "gas", "color": "#80d8ff", "icon": "res_oxygen" },
+  { "id": "nitrogen", "category": "gas", "color": "#a8b5c7", "icon": "res_nitrogen" },
+  { "id": "food", "category": "bio", "color": "#7cb342", "icon": "res_food" },
+  { "id": "iron", "category": "metal", "color": "#8d99ae", "icon": "res_iron" },
+  { "id": "silicon", "category": "metal", "color": "#5c677d", "icon": "res_silicon" },
+  { "id": "aluminum", "category": "metal", "color": "#cfd8dc", "icon": "res_aluminum" },
+  { "id": "rare_metals", "category": "metal", "color": "#d4a34f", "icon": "res_rare_metals" },
+  { "id": "electronics", "category": "manufactured", "color": "#38a3a5", "icon": "res_electronics" },
+  { "id": "fuel", "category": "chemical", "color": "#e07a5f", "icon": "res_fuel" }
+]

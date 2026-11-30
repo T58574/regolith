@@ -1,0 +1,56 @@
+[
+  {
+    "id": "rover_mk1",
+    "tier": 1,
+    "speedCellsPerSec": 1.6,
+    "cargoCapacity": 15,
+    "powerDrawKw": 1.5,
+    "capabilities": ["courier"],
+    "cost": { "iron": 20, "silicon": 8, "electronics": 2 }
+  },
+  {
+    "id": "rover_mk2",
+    "tier": 2,
+    "speedCellsPerSec": 2.6,
+    "cargoCapacity": 30,
+    "powerDrawKw": 2.2,
+    "capabilities": ["courier", "storm_sealed"],
+    "cost": { "iron": 25, "aluminum": 15, "electronics": 6 }
+  },
+  {
+    "id": "mining_rover",
+    "tier": 2,
+    "speedCellsPerSec": 1.4,
+    "cargoCapacity": 25,
+    "powerDrawKw": 3.0,
+    "capabilities": ["courier", "surface_mining"],
+    "cost": { "iron": 35, "aluminum": 10, "electronics": 5 }
+  },
+  {
+    "id": "engineer_bot",
+    "tier": 3,
+    "speedCellsPerSec": 1.8,
+    "cargoCapacity": 10,
+    "powerDrawKw": 3.5,
+    "capabilities": ["repair", "cable_maintenance"],
+    "cost": { "aluminum": 25, "rare_metals": 8, "electronics": 12 }
+  },
+  {
+    "id": "heavy_transporter",
+    "tier": 4,
+    "speedCellsPerSec": 1.5,
+    "cargoCapacity": 80,
+    "powerDrawKw": 5.0,
+    "capabilities": ["courier", "storm_sealed"],
+    "cost": { "iron": 50, "aluminum": 35, "electronics": 14, "fuel": 10 }
+  },
+  {
+    "id": "humanoid_ai",
+    "tier": 5,
+    "speedCellsPerSec": 2.2,
+    "cargoCapacity": 20,
+    "powerDrawKw": 4.5,
+    "capabilities": ["courier", "repair", "operate_building", "autonomous_ai"],
+    "cost": { "aluminum": 30, "rare_metals": 20, "electronics": 30 }
+  }
+]
