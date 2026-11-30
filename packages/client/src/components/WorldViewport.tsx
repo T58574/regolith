@@ -45,12 +45,19 @@ interface RobotVisual {
   heading: number;
 }
 
+interface ColonistVisual {
+  group: THREE.Group;
+  curX: number;
+  curY: number;
+  curZ: number;
+}
+
 /**
- * Interactive M1 WebGL2 Voxel World Viewport:
+ * Interactive WebGL2 Voxel World Viewport:
  * - 8x8 greedy-meshed voxel chunks remeshed asynchronously in a Web Worker.
  * - Dynamic Mars day/night sun with hourly shadow map refresh.
- * - 1024x1024 persistent rover footprint canvas texture.
- * - 60 FPS interpolated physical courier rovers + power cable overlay + build ghost & raycast.
+ * - 1024x1024 persistent rover & colonist footprint texture.
+ * - 60 FPS interpolated courier rovers, EVA-suited colonists, power cables, and build ghost.
  */
 export function WorldViewport(): ReactElement {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -72,7 +79,11 @@ export function WorldViewport(): ReactElement {
       420,
     );
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+    const renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      powerPreference: "high-performance",
+      preserveDrawingBuffer: true,
+    });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.setSize(el.clientWidth, el.clientHeight);
     renderer.shadowMap.enabled = true;
@@ -80,6 +91,22 @@ export function WorldViewport(): ReactElement {
     renderer.shadowMap.autoUpdate = false;
     renderer.shadowMap.needsUpdate = true;
     el.appendChild(renderer.domElement);
+
+    // Expose compact 240x135 JPEG thumbnail capture for save slots
+    useColonyStore.getState().setCaptureThumbnail(() => {
+      try {
+        renderer.render(scene, camera);
+        const thumb = document.createElement("canvas");
+        thumb.width = 240;
+        thumb.height = 135;
+        const ctx = thumb.getContext("2d");
+        if (!ctx) return null;
+        ctx.drawImage(renderer.domElement, 0, 0, thumb.width, thumb.height);
+        return thumb.toDataURL("image/jpeg", 0.55);
+      } catch {
+        return null;
+      }
+    });
 
     const hemi = new THREE.HemisphereLight("#e8b690", "#2f1b13", 0.72);
     scene.add(hemi);
@@ -131,7 +158,6 @@ export function WorldViewport(): ReactElement {
     fpPlane.position.set(WORLD_SIZE_METERS / 2, 2.55, WORLD_SIZE_METERS / 2);
     scene.add(fpPlane);
 
-    // Subtle 64x64 grid overlay (visible when F1 active or in build mode)
     const gridHelper = new THREE.GridHelper(
       WORLD_SIZE_METERS,
       GRID_SIZE_CELLS,
@@ -143,7 +169,6 @@ export function WorldViewport(): ReactElement {
     (gridHelper.material as THREE.Material).opacity = 0.22;
     scene.add(gridHelper);
 
-    // Power cable lines group
     const cableGroup = new THREE.Group();
     scene.add(cableGroup);
     let lastCableSig = "";
@@ -158,13 +183,22 @@ export function WorldViewport(): ReactElement {
     const roverBodyMat = new THREE.MeshStandardMaterial({ color: 0xe5e7eb, roughness: 0.5, metalness: 0.3 });
     const roverWheelMat = new THREE.MeshStandardMaterial({ color: 0x26292e, roughness: 0.85 });
 
-    // Co-op player cursors & ping beacons
+    // Colonists group (EVA white suit + gold visor helmet)
+    const colonistGroup = new THREE.Group();
+    scene.add(colonistGroup);
+    const colonistVisuals = new Map<number, ColonistVisual>();
+    const suitBodyGeo = new THREE.BoxGeometry(0.42, 0.72, 0.36);
+    const suitHeadGeo = new THREE.BoxGeometry(0.38, 0.38, 0.38);
+    const suitPackGeo = new THREE.BoxGeometry(0.32, 0.45, 0.2);
+    const suitMat = new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.65 });
+    const visorMat = new THREE.MeshStandardMaterial({ color: 0xd99b26, roughness: 0.2, metalness: 0.75 });
+    const packMat = new THREE.MeshStandardMaterial({ color: 0xdf6f44, roughness: 0.7 });
+
     const cursorGroup = new THREE.Group();
     scene.add(cursorGroup);
     const pingGroup = new THREE.Group();
     scene.add(pingGroup);
 
-    // Build ghost & selection indicator
     const ghostMesh = new THREE.Mesh(
       new THREE.BoxGeometry(1, 1, 1),
       new THREE.MeshBasicMaterial({
@@ -191,7 +225,6 @@ export function WorldViewport(): ReactElement {
     selectRing.visible = false;
     scene.add(selectRing);
 
-    // Web Worker for asynchronous greedy chunk meshing
     const worker = new Worker(new URL("../voxel/mesher.worker.ts", import.meta.url), {
       type: "module",
     });
@@ -273,7 +306,6 @@ export function WorldViewport(): ReactElement {
       if (!terrain || terrain.seed !== seed) {
         terrain = generateMarsTerrain(seed);
         chunkSignatures.clear();
-        // Order chunks from map center outward for instant landing-zone render
         const centerChunk = CHUNKS_PER_AXIS / 2 - 0.5;
         const coords: Array<{ cx: number; cy: number; d: number }> = [];
         for (let cy = 0; cy < CHUNKS_PER_AXIS; cy++) {
@@ -295,16 +327,15 @@ export function WorldViewport(): ReactElement {
       }
     };
 
-    const stampFootprint = (cellX: number, cellY: number) => {
+    const stampFootprint = (cellX: number, cellY: number, size = 2.2) => {
       if (!fpCtx) return;
       const px = (cellX / GRID_SIZE_CELLS) * FOOTPRINT_MAP_SIZE;
       const py = (cellY / GRID_SIZE_CELLS) * FOOTPRINT_MAP_SIZE;
       fpCtx.fillStyle = "rgba(38, 20, 12, 0.55)";
-      fpCtx.fillRect(px - 1, py - 1, 2.2, 2.2);
+      fpCtx.fillRect(px - size / 2, py - size / 2, size, size);
       fpTexture.needsUpdate = true;
     };
 
-    // Camera orbit / pan state centered on Hope shuttle
     const target = new THREE.Vector3(WORLD_SIZE_METERS / 2, 2.5, WORLD_SIZE_METERS / 2);
     let yaw = Math.PI / 4;
     const pitch = 0.74;
@@ -335,7 +366,9 @@ export function WorldViewport(): ReactElement {
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (document.activeElement?.tagName === "INPUT") return;
+      if (document.activeElement?.tagName === "INPUT" || document.activeElement?.tagName === "SELECT") {
+        return;
+      }
       keys.add(e.code);
     };
     const onKeyUp = (e: KeyboardEvent) => {
@@ -371,13 +404,11 @@ export function WorldViewport(): ReactElement {
         if (!cell) return;
         const st = useColonyStore.getState();
 
-        // Alt+Click sends co-op ping beacon
         if (e.altKey) {
           st.sendIntent?.({ type: "ping_world", x: cell.x, y: cell.y });
           return;
         }
 
-        // Build placement mode
         if (st.buildModeDefId) {
           st.sendIntent?.({
             type: "build",
@@ -391,7 +422,6 @@ export function WorldViewport(): ReactElement {
           return;
         }
 
-        // Otherwise select building at cell
         const snap = st.snapshot;
         if (snap) {
           const hit = snap.buildings.find((b) => {
@@ -467,7 +497,6 @@ export function WorldViewport(): ReactElement {
       const dt = Math.min(0.05, (now - lastFrameAt) / 1000);
       lastFrameAt = now;
 
-      // Keyboard camera pan & orbit
       const panSpeed = zoom * 0.85 * dt;
       const fwdX = -Math.sin(yaw);
       const fwdZ = -Math.cos(yaw);
@@ -509,7 +538,6 @@ export function WorldViewport(): ReactElement {
       if (snap) {
         syncChunksFromSnapshot(snap.seed, snap.buildings);
 
-        // Day/night sky & hourly sun shadow refresh
         const sunAngle = snap.solProgress * Math.PI * 2;
         const sunElev = Math.sin(sunAngle);
         const dayFactor = Math.max(0, Math.min(1, sunElev * 2.2 + 0.35));
@@ -529,7 +557,6 @@ export function WorldViewport(): ReactElement {
           renderer.shadowMap.needsUpdate = true;
         }
 
-        // Power cables visual update
         gridHelper.visible = st.showGridOverlay || Boolean(st.buildModeDefId);
         const cableSig =
           (st.showGridOverlay ? "1:" : "0:") +
@@ -623,7 +650,7 @@ export function WorldViewport(): ReactElement {
           vis.group.rotation.y = -vis.heading;
 
           if (Math.hypot(vis.curX - prevX, vis.curZ - prevZ) > 0.04) {
-            stampFootprint(vis.curX / CELL_SIZE_METERS, vis.curZ / CELL_SIZE_METERS);
+            stampFootprint(vis.curX / CELL_SIZE_METERS, vis.curZ / CELL_SIZE_METERS, 2.2);
           }
 
           if (r.cargoResource && r.cargoAmount > 0) {
@@ -642,6 +669,57 @@ export function WorldViewport(): ReactElement {
             roverGroup.remove(vis.group);
             (vis.cargoBox.material as THREE.Material).dispose();
             roverVisuals.delete(id);
+          }
+        }
+
+        // Interpolated outdoor EVA colonists
+        const seenColonists = new Set<number>();
+        for (const c of snap.colonists) {
+          if (!c.alive || c.inShelterId !== null) continue;
+          seenColonists.add(c.id);
+          const wx = c.x * CELL_SIZE_METERS;
+          const wz = c.y * CELL_SIZE_METERS;
+          const h = terrain ? getHeightAt(terrain, Math.floor(c.x), Math.floor(c.y)) : 5;
+          const wy = h * VOXEL_SIZE_METERS;
+
+          let vis = colonistVisuals.get(c.id);
+          if (!vis) {
+            const g = new THREE.Group();
+            const body = new THREE.Mesh(suitBodyGeo, suitMat);
+            body.position.y = 0.42;
+            body.castShadow = true;
+            g.add(body);
+            const head = new THREE.Mesh(suitHeadGeo, visorMat);
+            head.position.y = 0.96;
+            head.castShadow = true;
+            g.add(head);
+            const pack = new THREE.Mesh(suitPackGeo, packMat);
+            pack.position.set(0, 0.5, -0.25);
+            g.add(pack);
+            g.position.set(wx, wy, wz);
+            colonistGroup.add(g);
+            vis = { group: g, curX: wx, curY: wy, curZ: wz };
+            colonistVisuals.set(c.id, vis);
+          }
+
+          const lerpAlpha = Math.min(1, dt * 8);
+          const prevX = vis.curX;
+          const prevZ = vis.curZ;
+          vis.curX += (wx - vis.curX) * lerpAlpha;
+          vis.curY += (wy - vis.curY) * lerpAlpha;
+          vis.curZ += (wz - vis.curZ) * lerpAlpha;
+          const bob = Math.sin(now * 0.012 + c.id) * 0.05;
+          vis.group.position.set(vis.curX, vis.curY + bob, vis.curZ);
+
+          if (Math.hypot(vis.curX - prevX, vis.curZ - prevZ) > 0.03) {
+            stampFootprint(vis.curX / CELL_SIZE_METERS, vis.curZ / CELL_SIZE_METERS, 1.4);
+          }
+        }
+
+        for (const [id, vis] of colonistVisuals.entries()) {
+          if (!seenColonists.has(id)) {
+            colonistGroup.remove(vis.group);
+            colonistVisuals.delete(id);
           }
         }
 
@@ -696,7 +774,6 @@ export function WorldViewport(): ReactElement {
           ghostMesh.visible = false;
         }
 
-        // Selected building ring
         if (st.selectedBuildingId && terrain) {
           const sel = snap.buildings.find((b) => b.id === st.selectedBuildingId);
           if (sel) {
@@ -717,7 +794,6 @@ export function WorldViewport(): ReactElement {
           selectRing.visible = false;
         }
 
-        // Render remote players' 3D cursors
         while (cursorGroup.children.length > 0) {
           const c = cursorGroup.children.pop() as THREE.Mesh;
           c.geometry.dispose();
@@ -742,7 +818,6 @@ export function WorldViewport(): ReactElement {
           cursorGroup.add(marker);
         }
 
-        // Render co-op Alt+Click world ping beacons
         while (pingGroup.children.length > 0) {
           const c = pingGroup.children.pop() as THREE.Mesh;
           c.geometry.dispose();
@@ -785,6 +860,7 @@ export function WorldViewport(): ReactElement {
     return () => {
       cancelAnimationFrame(rafId);
       worker.terminate();
+      useColonyStore.getState().setCaptureThumbnail(null);
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
       window.removeEventListener("resize", onResize);
@@ -801,6 +877,12 @@ export function WorldViewport(): ReactElement {
       roverCargoGeo.dispose();
       roverBodyMat.dispose();
       roverWheelMat.dispose();
+      suitBodyGeo.dispose();
+      suitHeadGeo.dispose();
+      suitPackGeo.dispose();
+      suitMat.dispose();
+      visorMat.dispose();
+      packMat.dispose();
       renderer.dispose();
       if (renderer.domElement.parentNode === el) {
         el.removeChild(renderer.domElement);

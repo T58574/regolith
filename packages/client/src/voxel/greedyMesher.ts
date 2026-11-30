@@ -8,13 +8,15 @@ export interface GreedyMeshBuffers {
 }
 
 const FACE_SHADE = [
-  0.86, // +X
+  0.88, // +X
   0.74, // -X
   1.0,  // +Y
-  0.55, // -Y
-  0.82, // +Z
+  0.56, // -Y
+  0.84, // +Z
   0.70, // -Z
 ] as const;
+
+const AO_CURVE = [0.46, 0.68, 0.85, 1.0] as const;
 
 const COLOR_CACHE = new Map<number, [number, number, number]>();
 
@@ -51,6 +53,8 @@ export function greedyMeshChunk(
     return voxels[(y * sz + z) * sx + x]!;
   };
 
+  const isSolid = (x: number, y: number, z: number): number => (at(x, y, z) !== 0 ? 1 : 0);
+
   let vertexCount = 0;
 
   // Sweep along each primary axis d in {0: X, 1: Y, 2: Z}
@@ -62,9 +66,33 @@ export function greedyMeshChunk(
     const dd = dims[d]!;
 
     const mask = new Int16Array(du * dv);
+    const aoMask = new Uint8Array(du * dv);
     const x: [number, number, number] = [0, 0, 0];
     const q: [number, number, number] = [0, 0, 0];
     q[d] = 1;
+
+    const sampleAO = (planeD: number, iu: number, iv: number, su: number, sv: number): number => {
+      const p1: [number, number, number] = [0, 0, 0];
+      p1[d] = planeD;
+      p1[u] = iu + su;
+      p1[v] = iv;
+      const side1 = isSolid(p1[0], p1[1], p1[2]);
+
+      const p2: [number, number, number] = [0, 0, 0];
+      p2[d] = planeD;
+      p2[u] = iu;
+      p2[v] = iv + sv;
+      const side2 = isSolid(p2[0], p2[1], p2[2]);
+
+      if (side1 && side2) return 0;
+
+      const pc: [number, number, number] = [0, 0, 0];
+      pc[d] = planeD;
+      pc[u] = iu + su;
+      pc[v] = iv + sv;
+      const corner = isSolid(pc[0], pc[1], pc[2]);
+      return 3 - (side1 + side2 + corner);
+    };
 
     for (let xd = -1; xd < dd; ) {
       x[d] = xd;
@@ -77,19 +105,26 @@ export function greedyMeshChunk(
           const a = xd >= 0 ? at(x[0], x[1], x[2]) : 0;
           const b = xd < dd - 1 ? at(x[0] + q[0], x[1] + q[1], x[2] + q[2]) : 0;
           if ((a !== 0) === (b !== 0)) {
-            mask[n++] = 0;
-          } else if (a !== 0) {
-            mask[n++] = a;
+            mask[n] = 0;
+            aoMask[n] = 0;
           } else {
-            mask[n++] = -b;
+            const val = a !== 0 ? a : -b;
+            const aoPlane = a !== 0 ? xd + 1 : xd;
+            const ao0 = sampleAO(aoPlane, xu, xv, -1, -1);
+            const ao1 = sampleAO(aoPlane, xu, xv, 1, -1);
+            const ao2 = sampleAO(aoPlane, xu, xv, 1, 1);
+            const ao3 = sampleAO(aoPlane, xu, xv, -1, 1);
+            mask[n] = val;
+            aoMask[n] = ao0 | (ao1 << 2) | (ao2 << 4) | (ao3 << 6);
           }
+          n++;
         }
       }
 
       xd++;
       x[d] = xd;
 
-      // Greedily merge identical adjacent entries in mask
+      // Greedily merge identical adjacent entries with matching AO
       n = 0;
       for (let j = 0; j < dv; j++) {
         for (let i = 0; i < du; ) {
@@ -99,9 +134,10 @@ export function greedyMeshChunk(
             n++;
             continue;
           }
+          const aoPack = aoMask[n]!;
 
           let w = 1;
-          while (i + w < du && mask[n + w] === c) {
+          while (i + w < du && mask[n + w] === c && aoMask[n + w] === aoPack) {
             w++;
           }
 
@@ -109,7 +145,8 @@ export function greedyMeshChunk(
           let done = false;
           while (j + h < dv) {
             for (let k = 0; k < w; k++) {
-              if (mask[n + k + h * du] !== c) {
+              const idx = n + k + h * du;
+              if (mask[idx] !== c || aoMask[idx] !== aoPack) {
                 done = true;
                 break;
               }
@@ -145,23 +182,54 @@ export function greedyMeshChunk(
           ];
           const v3: [number, number, number] = [x[0] + dvVec[0], x[1] + dvVec[1], x[2] + dvVec[2]];
 
-          for (const vert of [v0, v1, v2, v3]) {
+          const ao0 = aoPack & 3;
+          const ao1 = (aoPack >> 2) & 3;
+          const ao2 = (aoPack >> 4) & 3;
+          const ao3 = (aoPack >> 6) & 3;
+          const aoVerts = [ao0, ao1, ao2, ao3] as const;
+
+          const verts = [v0, v1, v2, v3] as const;
+          for (let k = 0; k < 4; k++) {
+            const vert = verts[k]!;
+            const aoMul = shade * (AO_CURVE[aoVerts[k]!] ?? 1);
             positions.push(
               offsetWorldX + vert[0] * VOXEL_SIZE_METERS,
               vert[1] * VOXEL_SIZE_METERS,
               offsetWorldZ + vert[2] * VOXEL_SIZE_METERS,
             );
             normals.push(nx, ny, nz);
-            colors.push(r * shade, g * shade, bCol * shade);
+            colors.push(r * aoMul, g * aoMul, bCol * aoMul);
           }
 
+          // Flip quad diagonal when needed to avoid AO interpolation anisotropy
+          const flipDiag = ao0 + ao2 < ao1 + ao3;
           if (!backFace) {
+            if (flipDiag) {
+              indices.push(
+                vertexCount + 1,
+                vertexCount + 2,
+                vertexCount + 3,
+                vertexCount + 1,
+                vertexCount + 3,
+                vertexCount,
+              );
+            } else {
+              indices.push(
+                vertexCount,
+                vertexCount + 1,
+                vertexCount + 2,
+                vertexCount,
+                vertexCount + 2,
+                vertexCount + 3,
+              );
+            }
+          } else if (flipDiag) {
             indices.push(
-              vertexCount,
               vertexCount + 1,
+              vertexCount + 3,
               vertexCount + 2,
+              vertexCount + 1,
               vertexCount,
-              vertexCount + 2,
               vertexCount + 3,
             );
           } else {
@@ -179,6 +247,7 @@ export function greedyMeshChunk(
           for (let l = 0; l < h; l++) {
             for (let k = 0; k < w; k++) {
               mask[n + k + l * du] = 0;
+              aoMask[n + k + l * du] = 0;
             }
           }
 
