@@ -107,6 +107,37 @@ export const WeatherStateSchema = z.object({
 });
 export type WeatherState = z.infer<typeof WeatherStateSchema>;
 
+export const ShuttleRewardBundleSchema = z.enum(["colonists", "supplies", "science_data"]);
+export type ShuttleRewardBundle = z.infer<typeof ShuttleRewardBundleSchema>;
+
+export const ShuttleStateSchema = z.object({
+  built: z.boolean(),
+  phase: z.enum(["idle", "outbound", "returning"]),
+  remainingSols: z.number().nonnegative(),
+  alignmentOpen: z.boolean(),
+  nextWindowInSols: z.number().nonnegative(),
+  windowRemainingSols: z.number().nonnegative(),
+  roundTripsCompleted: z.number().int().nonnegative(),
+  returnedCrewCount: z.number().int().nonnegative(),
+  rewardBundle: ShuttleRewardBundleSchema,
+});
+export type ShuttleState = z.infer<typeof ShuttleStateSchema>;
+
+export const AchievementCountersSchema = z.object({
+  positiveO2Sols: z.number().int().nonnegative(),
+  foodProduced: z.number().nonnegative(),
+  ironProduced: z.number().nonnegative(),
+  electronicsProduced: z.number().nonnegative(),
+  fuelProduced: z.number().nonnegative(),
+  stormsSurvived: z.number().int().nonnegative(),
+  solarFlareZeroCasualties: z.number().int().nonnegative(),
+  deaths: z.number().int().nonnegative(),
+  childrenBorn: z.number().int().nonnegative(),
+  childrenMatured: z.number().int().nonnegative(),
+  multiplayerSols: z.number().int().nonnegative(),
+});
+export type AchievementCounters = z.infer<typeof AchievementCountersSchema>;
+
 export const WeatherDefSchema = z.object({
   id: WeatherTypeSchema,
   baseWarningSols: z.number().positive(),
@@ -353,6 +384,25 @@ export const ClientIntentSchema = z.discriminatedUnion("type", [
     entityId: z.number().int().positive(),
   }),
   z.object({
+    type: z.literal("build_shuttle"),
+    seq: z.number().int().nonnegative(),
+  }),
+  z.object({
+    type: z.literal("launch_shuttle"),
+    seq: z.number().int().nonnegative(),
+    exportManifest: ResourceAmountMapSchema,
+    rewardBundle: ShuttleRewardBundleSchema,
+    returnColonistIds: z.array(z.number().int().positive()).max(6),
+  }),
+  z.object({
+    type: z.literal("scrap_hope"),
+    seq: z.number().int().nonnegative(),
+  }),
+  z.object({
+    type: z.literal("scan_artifacts"),
+    seq: z.number().int().nonnegative(),
+  }),
+  z.object({
     type: z.literal("save_game"),
     seq: z.number().int().nonnegative(),
     slot: SaveSlotIdSchema,
@@ -402,6 +452,10 @@ export const SimSnapshotSummarySchema = z.object({
   sciencePerSol: z.number().nonnegative(),
   unlockedTech: z.array(z.string()),
   weather: WeatherStateSchema,
+  shuttle: ShuttleStateSchema,
+  hopeScrapped: z.boolean(),
+  discoveredArtifacts: z.array(z.string()),
+  unlockedAchievements: z.array(z.string()),
   resources: ResourceAmountMapSchema,
   logisticsPriorities: LogisticsPrioritiesSchema,
   power: PowerStatsSchema,
@@ -493,6 +547,11 @@ export const SaveFileSchema = z.object({
     science: z.number().nonnegative().optional(),
     unlockedTech: z.array(z.string()).optional(),
     weather: WeatherStateSchema.optional(),
+    shuttle: ShuttleStateSchema.optional(),
+    hopeScrapped: z.boolean().optional(),
+    discoveredArtifacts: z.array(z.string()).optional(),
+    unlockedAchievements: z.array(z.string()).optional(),
+    counters: AchievementCountersSchema.optional(),
     resources: ResourceAmountMapSchema,
     logisticsPriorities: LogisticsPrioritiesSchema.optional(),
     buildings: z.array(

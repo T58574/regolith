@@ -11,6 +11,8 @@ import {
   isPlanetFootprintInBounds,
   planetCellKey,
   planetSurfaceDistanceCells,
+  type AchievementCounters,
+  type ArtifactDef,
   type BuildingSnapshot,
   type BuildingStatusReason,
   type ClientIntent,
@@ -26,6 +28,7 @@ import {
   type ResourceId,
   type RobotSnapshot,
   type SaveFile,
+  type ShuttleState,
   type SimSnapshotSummary,
   type SpeedMultiplier,
   type WeatherDef,
@@ -34,6 +37,12 @@ import {
   type WorldPresetId,
 } from "@marscolony/shared";
 import type { GameDataBundle } from "../dataLoader.js";
+import { createInitialCounters, evaluateAchievements } from "./achievements.js";
+import {
+  computeArtifactModifiers,
+  findDiscoverableArtifact,
+  type ArtifactModifiers,
+} from "./artifacts.js";
 import { findGridPath, findNearestAdjacentCell } from "./astar.js";
 import { colonistEfficiency, stepColonists, type ColonistEntity } from "./colonists.js";
 import { solvePowerGrid } from "./power.js";
@@ -160,6 +169,26 @@ export class SimEngine {
   private techModifiers: TechModifiers;
   private weather: WeatherState;
   private weatherById: Map<WeatherType, WeatherDef>;
+  private shuttle: ShuttleState = {
+    built: false,
+    phase: "idle",
+    remainingSols: 0,
+    alignmentOpen: false,
+    nextWindowInSols: 26,
+    windowRemainingSols: 0,
+    roundTripsCompleted: 0,
+    returnedCrewCount: 0,
+    rewardBundle: "supplies",
+  };
+  private hopeScrapped = false;
+  private discoveredArtifacts = new Set<string>();
+  private artifactsById: Map<string, ArtifactDef>;
+  private artifactModifiers: ArtifactModifiers;
+  private unlockedAchievements = new Set<string>();
+  private counters: AchievementCounters = createInitialCounters();
+  private prevWeatherPhase: WeatherState["phase"] = "clear";
+  private prevWeatherType: WeatherType | null = null;
+  private deathsAtStormStart = 0;
   private resources: Record<ResourceId, number>;
   private logisticsPriorities: LogisticsPriorities;
   private buildings = new Map<number, BuildingEntity>();
@@ -184,6 +213,8 @@ export class SimEngine {
     this.terrain = generateMarsTerrain(this.seed);
     this.prng = new Mulberry32(this.seed);
     this.techModifiers = computeTechModifiers(this.unlockedTech, this.data.techById);
+    this.artifactsById = new Map(this.data.artifacts.map((a) => [a.id, a]));
+    this.artifactModifiers = computeArtifactModifiers(this.discoveredArtifacts, this.artifactsById);
     this.weatherById = new Map(this.data.weather.map((w) => [w.id, w]));
     this.weather = createInitialWeatherState(this.prng);
     this.logisticsPriorities = { ...DEFAULT_PRIORITIES };
@@ -362,6 +393,12 @@ export class SimEngine {
       totalSols: remainingSols,
       nextStormInSols: 0,
     };
+  }
+
+  openShuttleWindowForTest(): void {
+    this.shuttle.alignmentOpen = true;
+    this.shuttle.windowRemainingSols = 4;
+    this.shuttle.nextWindowInSols = 0;
   }
 
   private getEffectiveMaxHp(defMaxHp: number): number {
@@ -694,6 +731,137 @@ export class SimEngine {
         this.refreshPowerGrid(false);
         return { ok: true };
       }
+      case "build_shuttle": {
+        if (this.shuttle.built) return { ok: false, reason: "shuttle_already_built" };
+        const factory = [...this.buildings.values()].find(
+          (b) => b.defId === "shuttle_factory" && b.online,
+        );
+        if (!factory) return { ok: false, reason: "requires_shuttle_factory" };
+        const cost: ResourceAmountMap = { iron: 80, aluminum: 60, electronics: 35, rare_metals: 20 };
+        for (const [rk, req] of Object.entries(cost)) {
+          const id = rk as ResourceId;
+          if ((this.resources[id] ?? 0) < (req ?? 0)) return { ok: false, reason: `insufficient_${id}` };
+        }
+        for (const [rk, req] of Object.entries(cost)) {
+          const id = rk as ResourceId;
+          this.resources[id] = Number(((this.resources[id] ?? 0) - (req ?? 0)).toFixed(4));
+        }
+        this.shuttle.built = true;
+        return { ok: true };
+      }
+      case "launch_shuttle": {
+        if (!this.shuttle.built) return { ok: false, reason: "no_shuttle_built" };
+        if (this.shuttle.phase !== "idle") return { ok: false, reason: "shuttle_in_transit" };
+        if (!this.shuttle.alignmentOpen) return { ok: false, reason: "alignment_window_closed" };
+        const hasLaunchPad = [...this.buildings.values()].some(
+          (b) => b.defId === "launch_pad" && b.online,
+        );
+        const hasLandingPad = [...this.buildings.values()].some(
+          (b) => b.defId === "landing_pad" && b.online,
+        );
+        if (!hasLaunchPad || !hasLandingPad) {
+          return { ok: false, reason: "requires_launch_and_landing_pads" };
+        }
+        const fuelCost = 120;
+        const manifest = intent.exportManifest;
+        const neededFuel = fuelCost + (manifest.fuel ?? 0);
+        if ((this.resources.fuel ?? 0) < neededFuel) {
+          return { ok: false, reason: "insufficient_fuel" };
+        }
+        for (const [rk, amt] of Object.entries(manifest)) {
+          const id = rk as ResourceId;
+          if (id !== "fuel" && (this.resources[id] ?? 0) < (amt ?? 0)) {
+            return { ok: false, reason: `insufficient_${id}` };
+          }
+        }
+        const returnIds = intent.returnColonistIds.filter((cid) => {
+          const col = this.colonists.get(cid);
+          return Boolean(col && col.alive);
+        });
+        const aliveTotal = [...this.colonists.values()].filter((c) => c.alive).length;
+        if (returnIds.length >= aliveTotal) {
+          return { ok: false, reason: "cannot_return_entire_colony" };
+        }
+        this.resources.fuel = Number(((this.resources.fuel ?? 0) - neededFuel).toFixed(4));
+        for (const [rk, amt] of Object.entries(manifest)) {
+          const id = rk as ResourceId;
+          if (id !== "fuel" && (amt ?? 0) > 0) {
+            this.resources[id] = Number(((this.resources[id] ?? 0) - (amt ?? 0)).toFixed(4));
+          }
+        }
+        for (const cid of returnIds) {
+          this.colonists.delete(cid);
+        }
+        this.shuttle.returnedCrewCount += returnIds.length;
+        this.shuttle.phase = "outbound";
+        this.shuttle.remainingSols = 8;
+        this.shuttle.rewardBundle = intent.rewardBundle;
+        return { ok: true };
+      }
+      case "scrap_hope": {
+        if (this.hopeScrapped) return { ok: false, reason: "hope_already_scrapped" };
+        const hope = [...this.buildings.values()].find((b) => b.defId === "hope_shuttle");
+        if (!hope) return { ok: false, reason: "hope_not_found" };
+        const hasDome = [...this.buildings.values()].some(
+          (b) => b.defId === "habitat_dome" || b.defId === "pressurized_dome",
+        );
+        const hasLab = [...this.buildings.values()].some((b) => b.defId === "science_lab");
+        if (!hasDome || !hasLab) {
+          return { ok: false, reason: "requires_dome_and_lab" };
+        }
+        this.removeBuildingInternal(hope);
+        this.hopeScrapped = true;
+        this.resources.rare_metals = Number(((this.resources.rare_metals ?? 0) + 40).toFixed(4));
+        this.resources.electronics = Number(((this.resources.electronics ?? 0) + 35).toFixed(4));
+        this.resources.aluminum = Number(((this.resources.aluminum ?? 0) + 60).toFixed(4));
+        this.refreshPowerGrid(false);
+        return { ok: true };
+      }
+      case "scan_artifacts": {
+        const hasScanner = [...this.buildings.values()].some(
+          (b) => b.online && (b.defId === "comm_tower" || b.defId === "science_lab" || b.defId === "deep_mine"),
+        );
+        if (!hasScanner) return { ok: false, reason: "requires_scanner_building" };
+        const hasDeepMine = [...this.buildings.values()].some(
+          (b) => b.online && b.defId === "deep_mine",
+        );
+        const sortedBldgs = [...this.buildings.values()].sort((a, b) => a.id - b.id);
+        let discovered = null;
+        for (const b of sortedBldgs) {
+          const biome = getBiomeAt(this.terrain, b.face, b.x, b.y);
+          discovered = findDiscoverableArtifact(
+            this.data.artifacts,
+            this.discoveredArtifacts,
+            biome,
+            hasDeepMine,
+          );
+          if (discovered) break;
+        }
+        if (!discovered) {
+          // Fallback: check any biome if comm_tower is online
+          const hasComm = sortedBldgs.some((b) => b.online && b.defId === "comm_tower");
+          if (hasComm) {
+            for (const art of this.data.artifacts) {
+              if (this.discoveredArtifacts.has(art.id)) continue;
+              if (art.requiresDeepMine && !hasDeepMine) continue;
+              discovered = art;
+              break;
+            }
+          }
+        }
+        if (!discovered) return { ok: false, reason: "no_artifacts_in_range" };
+        this.discoveredArtifacts.add(discovered.id);
+        this.science = Number((this.science + discovered.scienceReward).toFixed(4));
+        for (const [rk, amt] of Object.entries(discovered.resourceCache)) {
+          const id = rk as ResourceId;
+          this.resources[id] = Number(((this.resources[id] ?? 0) + (amt ?? 0)).toFixed(4));
+        }
+        this.artifactModifiers = computeArtifactModifiers(
+          this.discoveredArtifacts,
+          this.artifactsById,
+        );
+        return { ok: true };
+      }
       default:
         return { ok: true };
     }
@@ -721,7 +889,12 @@ export class SimEngine {
       const lvlMult = levelThroughputMult(b.level) * l3Mult;
 
       if ((def.sciencePerSol ?? 0) > 0) {
-        const rate = (def.sciencePerSol ?? 0) * lvlMult * b.efficiency * crewMult * this.techModifiers.scienceRateMult;
+        const rate =
+          (def.sciencePerSol ?? 0) *
+          lvlMult *
+          b.efficiency *
+          crewMult *
+          (this.techModifiers.scienceRateMult + this.artifactModifiers.scienceRateBonus);
         totalSciencePerSol += rate;
         this.science = Number((this.science + rate / ticksPerSol).toFixed(4));
       }
@@ -762,6 +935,7 @@ export class SimEngine {
         const resId = resKey as ResourceId;
         let yieldMult = 1;
         if (resId === "food") yieldMult *= this.techModifiers.foodOutputMult;
+        if (resId === "ice") yieldMult *= 1 + this.artifactModifiers.iceYieldBonus;
         if (def.category === "chemistry") yieldMult *= this.techModifiers.chemistryYieldMult;
         if (resId === "electronics") yieldMult *= this.techModifiers.electronicsYieldMult;
         if (resId === "fuel") yieldMult *= this.techModifiers.fuelYieldMult;
@@ -770,6 +944,10 @@ export class SimEngine {
         const room = Math.max(0, cap - sumBuffer(b.outputBuffer));
         const added = Math.min(room, produced);
         b.outputBuffer[resId] = Number(((b.outputBuffer[resId] ?? 0) + added).toFixed(4));
+        if (resId === "food") this.counters.foodProduced += added;
+        if (resId === "iron") this.counters.ironProduced += added;
+        if (resId === "electronics") this.counters.electronicsProduced += added;
+        if (resId === "fuel") this.counters.fuelProduced += added;
       }
     }
 
@@ -1080,11 +1258,90 @@ export class SimEngine {
     }
   }
 
+  private stepShuttle(ticksPerSol: number): void {
+    const dtSols = 1 / ticksPerSol;
+    if (this.shuttle.alignmentOpen) {
+      const rem = this.shuttle.windowRemainingSols - dtSols;
+      if (rem <= 0) {
+        this.shuttle.alignmentOpen = false;
+        this.shuttle.windowRemainingSols = 0;
+        this.shuttle.nextWindowInSols = 26;
+      } else {
+        this.shuttle.windowRemainingSols = rem;
+      }
+    } else {
+      const nextIn = this.shuttle.nextWindowInSols - dtSols;
+      if (nextIn <= 0) {
+        this.shuttle.alignmentOpen = true;
+        this.shuttle.windowRemainingSols = 4;
+        this.shuttle.nextWindowInSols = 0;
+      } else {
+        this.shuttle.nextWindowInSols = nextIn;
+      }
+    }
+
+    if (this.shuttle.phase === "outbound") {
+      const rem = this.shuttle.remainingSols - dtSols;
+      if (rem <= 1e-6) {
+        this.shuttle.phase = "returning";
+        this.shuttle.remainingSols = 12;
+      } else {
+        this.shuttle.remainingSols = rem;
+      }
+    } else if (this.shuttle.phase === "returning") {
+      const rem = this.shuttle.remainingSols - dtSols;
+      if (rem <= 1e-6) {
+        this.shuttle.phase = "idle";
+        this.shuttle.remainingSols = 0;
+        this.shuttle.roundTripsCompleted += 1;
+
+        if (this.shuttle.rewardBundle === "supplies") {
+          this.resources.electronics = Number(((this.resources.electronics ?? 0) + 45).toFixed(4));
+          this.resources.rare_metals = Number(((this.resources.rare_metals ?? 0) + 30).toFixed(4));
+          this.resources.aluminum = Number(((this.resources.aluminum ?? 0) + 60).toFixed(4));
+        } else if (this.shuttle.rewardBundle === "science_data") {
+          this.science = Number((this.science + 120).toFixed(4));
+        } else if (this.shuttle.rewardBundle === "colonists") {
+          const pad =
+            [...this.buildings.values()].find((b) => b.defId === "landing_pad" || b.defId === "hope_shuttle") ??
+            [...this.buildings.values()][0];
+          const roles: ColonistRole[] = ["engineer", "scientist", "botanist", "medic"];
+          for (let i = 0; i < 3; i++) {
+            const id = this.nextEntityId++;
+            this.colonists.set(id, {
+              id,
+              name: `Earth Arrival ${id}`,
+              sex: i % 2 === 0 ? "F" : "M",
+              role: roles[i % roles.length]!,
+              hp: 100,
+              mh: 90,
+              alive: true,
+              helmetOn: true,
+              face: pad ? pad.face : 0,
+              x: pad ? pad.x + 0.5 : 23.5,
+              y: pad ? pad.y + 0.5 : 23.5,
+              heading: 0,
+              state: "sheltered",
+              assignedBuildingId: null,
+              inShelterId: pad ? pad.id : null,
+              causeOfDeath: null,
+            });
+          }
+        }
+      } else {
+        this.shuttle.remainingSols = rem;
+      }
+    }
+  }
+
   step(): void {
     this.tick += 1;
     const ticksPerSol = WORLD_PRESETS[this.preset].ticksPerSol;
     if (this.tick % ticksPerSol === 0) {
       this.prng.next();
+      if ((this.resources.oxygen ?? 0) > 1) {
+        this.counters.positiveO2Sols += 1;
+      }
     }
 
     let commTowerLevel = 0;
@@ -1100,10 +1357,24 @@ export class SimEngine {
       ticksPerSol,
       prng: this.prng,
       commTowerLevel,
-      stormWarningBonus: this.techModifiers.stormWarningBonus,
+      stormWarningBonus: this.techModifiers.stormWarningBonus + this.artifactModifiers.stormWarningBonus,
     });
     this.weather = weatherOut.state;
+
+    if (this.prevWeatherPhase !== "active" && this.weather.phase === "active") {
+      this.deathsAtStormStart = [...this.colonists.values()].filter((c) => !c.alive).length;
+    } else if (this.prevWeatherPhase === "active" && this.weather.phase === "clear") {
+      this.counters.stormsSurvived += 1;
+      const deathsNow = [...this.colonists.values()].filter((c) => !c.alive).length;
+      if (this.prevWeatherType === "solar_flare" && deathsNow === this.deathsAtStormStart) {
+        this.counters.solarFlareZeroCasualties += 1;
+      }
+    }
+    this.prevWeatherPhase = this.weather.phase;
+    this.prevWeatherType = this.weather.type;
+
     this.stepStormHazards(weatherOut.activeDef, ticksPerSol);
+    this.stepShuttle(ticksPerSol);
 
     this.refreshPowerGrid(true);
 
@@ -1125,7 +1396,7 @@ export class SimEngine {
         waterConsumptionMult: this.techModifiers.waterConsumptionMult,
         oxygenConsumptionMult: this.techModifiers.oxygenConsumptionMult,
         radiationDamageMult: this.techModifiers.radiationDamageMult,
-        mhRecoveryMult: this.techModifiers.mhRecoveryMult,
+        mhRecoveryMult: this.techModifiers.mhRecoveryMult + this.artifactModifiers.mhRecoveryBonus,
         colonistEfficiencyMult: this.techModifiers.colonistEfficiencyMult,
         stormAlert: this.weather.phase !== "clear",
         radiationPerSol: weatherOut.activeDef?.radiationPerSol ?? 0,
@@ -1133,9 +1404,65 @@ export class SimEngine {
     );
     this.staffingMultipliers = colOut.staffingMultiplier;
     this.housingCapacity = colOut.housingCapacity;
+    this.counters.deaths = [...this.colonists.values()].filter((c) => !c.alive).length;
+
+    // Martian children growth when co_children is unlocked & family_quarters is online
+    if (this.tick % ticksPerSol === 0 && this.unlockedTech.has("co_children")) {
+      const quarters = [...this.buildings.values()].find(
+        (b) => b.defId === "family_quarters" && b.online,
+      );
+      if (quarters && colOut.aliveCount < this.housingCapacity && colOut.aliveCount >= 2) {
+        if (this.prng.next() < 0.25) {
+          const id = this.nextEntityId++;
+          const roles: ColonistRole[] = ["worker", "engineer", "scientist", "botanist"];
+          this.colonists.set(id, {
+            id,
+            name: `Martian ${id}`,
+            sex: id % 2 === 0 ? "F" : "M",
+            role: roles[id % roles.length]!,
+            hp: 100,
+            mh: 95,
+            alive: true,
+            helmetOn: true,
+            face: quarters.face,
+            x: quarters.x + 0.5,
+            y: quarters.y + 0.5,
+            heading: 0,
+            state: "sheltered",
+            assignedBuildingId: null,
+            inShelterId: quarters.id,
+            causeOfDeath: null,
+          });
+          this.counters.childrenBorn += 1;
+          this.counters.childrenMatured += 1;
+        }
+      }
+    }
 
     this.stepProduction();
     this.stepRobots();
+
+    const sol = Math.floor(this.tick / ticksPerSol) + 1;
+    evaluateAchievements(
+      {
+        sol,
+        counters: this.counters,
+        connectedBuildings: [...this.buildings.values()].filter((b) => b.online).length,
+        powerSupplyKw: this.powerStats.supplyKw,
+        activeRobots: this.robots.size,
+        robotDefIds: new Set([...this.robots.values()].map((r) => r.defId)),
+        buildingDefIds: new Set([...this.buildings.values()].map((b) => b.defId)),
+        activeBuildings: this.buildings.size,
+        hopeScrapped: this.hopeScrapped,
+        shuttleRoundTrips: this.shuttle.roundTripsCompleted,
+        returnedCrewCount: this.shuttle.returnedCrewCount,
+        artifactsFound: this.discoveredArtifacts.size,
+        unlockedTech: this.unlockedTech,
+        techById: this.data.techById,
+      },
+      this.data.achievements,
+      this.unlockedAchievements,
+    );
   }
 
   getSummary(): SimSnapshotSummary {
@@ -1222,6 +1549,10 @@ export class SimEngine {
       sciencePerSol: this.sciencePerSol,
       unlockedTech: [...this.unlockedTech].sort(),
       weather: { ...this.weather },
+      shuttle: { ...this.shuttle },
+      hopeScrapped: this.hopeScrapped,
+      discoveredArtifacts: [...this.discoveredArtifacts].sort(),
+      unlockedAchievements: [...this.unlockedAchievements].sort(),
       resources: { ...this.resources },
       logisticsPriorities: { ...this.logisticsPriorities },
       power: { ...this.powerStats },
@@ -1261,6 +1592,11 @@ export class SimEngine {
         science: this.science,
         unlockedTech: [...this.unlockedTech].sort(),
         weather: { ...this.weather },
+        shuttle: { ...this.shuttle },
+        hopeScrapped: this.hopeScrapped,
+        discoveredArtifacts: [...this.discoveredArtifacts].sort(),
+        unlockedAchievements: [...this.unlockedAchievements].sort(),
+        counters: { ...this.counters },
         resources: { ...this.resources },
         logisticsPriorities: { ...this.logisticsPriorities },
         buildings: buildings.map((b) => ({
@@ -1325,6 +1661,19 @@ export class SimEngine {
     engine.techModifiers = computeTechModifiers(engine.unlockedTech, data.techById);
     if (save.world.weather) {
       engine.weather = { ...save.world.weather };
+    }
+    if (save.world.shuttle) {
+      engine.shuttle = { ...save.world.shuttle };
+    }
+    engine.hopeScrapped = save.world.hopeScrapped ?? false;
+    engine.discoveredArtifacts = new Set(save.world.discoveredArtifacts ?? []);
+    engine.artifactModifiers = computeArtifactModifiers(
+      engine.discoveredArtifacts,
+      engine.artifactsById,
+    );
+    engine.unlockedAchievements = new Set(save.world.unlockedAchievements ?? []);
+    if (save.world.counters) {
+      engine.counters = { ...save.world.counters };
     }
     engine.logisticsPriorities = {
       ...DEFAULT_PRIORITIES,

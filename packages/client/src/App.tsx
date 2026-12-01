@@ -18,6 +18,7 @@ import {
 } from "@marscolony/shared";
 import { WorldViewport } from "./components/WorldViewport.js";
 import { TechTreeModal } from "./components/TechTreeModal.js";
+import { MissionOpsModal } from "./components/MissionOpsModal.js";
 import {
   IconArrowUp,
   IconBolt,
@@ -93,6 +94,7 @@ export function App(): ReactElement {
   const sidePanel = useColonyStore((s) => s.sidePanel);
   const showSavesModal = useColonyStore((s) => s.showSavesModal);
   const showTechTree = useColonyStore((s) => s.showTechTree);
+  const showMissionOps = useColonyStore((s) => s.showMissionOps);
   const locale = useColonyStore((s) => s.locale);
   const buildModeDefId = useColonyStore((s) => s.buildModeDefId);
   const selectedBuildingId = useColonyStore((s) => s.selectedBuildingId);
@@ -111,6 +113,7 @@ export function App(): ReactElement {
   const setSidePanel = useColonyStore((s) => s.setSidePanel);
   const setShowSavesModal = useColonyStore((s) => s.setShowSavesModal);
   const setShowTechTree = useColonyStore((s) => s.setShowTechTree);
+  const setShowMissionOps = useColonyStore((s) => s.setShowMissionOps);
   const setBuildModeDefId = useColonyStore((s) => s.setBuildModeDefId);
 
   const unlockedTechSet = new Set(snapshot?.unlockedTech ?? []);
@@ -125,8 +128,24 @@ export function App(): ReactElement {
   const [chatInput, setChatInput] = useState("");
   const [thumbnails, setThumbnails] = useState<Map<string, string>>(() => new Map());
   const dockScrollRef = useRef<HTMLDivElement | null>(null);
+  const seenAchRef = useRef<Set<string> | null>(null);
 
   const t = (key: string) => translate(locale, key);
+
+  useEffect(() => {
+    const list = snapshot?.unlockedAchievements;
+    if (!list) return;
+    if (!seenAchRef.current) {
+      seenAchRef.current = new Set(list);
+      return;
+    }
+    for (const id of list) {
+      if (!seenAchRef.current.has(id)) {
+        seenAchRef.current.add(id);
+        useColonyStore.getState().pushToast("info", `${t("ui.achievements")}: ${t(`ach.${id}`)}`);
+      }
+    }
+  }, [snapshot?.unlockedAchievements, locale]);
 
   // Batch-render isometric 3D previews for every building model once after mount
   useEffect(() => {
@@ -410,6 +429,13 @@ export function App(): ReactElement {
             onClick={() => setShowTechTree(!showTechTree)}
           >
             {t("ui.techTree")} ({snapshot ? snapshot.science.toFixed(0) : 0})
+          </button>
+          <button
+            type="button"
+            className={`hud-btn ${showMissionOps ? "active" : ""}`}
+            onClick={() => setShowMissionOps(!showMissionOps)}
+          >
+            {t("ui.missionOps")} ({snapshot ? snapshot.unlockedAchievements.length : 0}/32)
           </button>
           <button
             type="button"
@@ -965,6 +991,7 @@ export function App(): ReactElement {
         </div>
       )}
       <TechTreeModal />
+      <MissionOpsModal />
     </div>
   );
 }
