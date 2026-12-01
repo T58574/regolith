@@ -102,6 +102,13 @@ describe("M3 Tech Tree, Weather, Storms & Repair", () => {
       x: 20,
       y: 23,
     });
+    const buildingSolar = sim.getSummary().buildings.find((b) => b.defId === "solar_panel")!;
+    expect(buildingSolar.constructionProgress).toBe(0);
+    expect(buildingSolar.statusReason).toBe("constructing");
+    for (let i = 0; i < 40; i++) {
+      sim.step();
+    }
+    expect(sim.getSummary().buildings.find((b) => b.id === buildingSolar.id)?.constructionProgress).toBe(1);
     const clearSupply = sim.getSummary().power.supplyKw;
 
     // Trigger active sand_storm (solarMultiplier = 0.15, buildingWearPerSol = 8)

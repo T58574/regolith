@@ -103,6 +103,10 @@ describe("M4 Shuttles, Scrap Hope, Artifacts & Achievements", () => {
       }).ok,
     ).toBe(true);
 
+    for (let i = 0; i < 110; i++) {
+      sim.step();
+    }
+
     expect(sim.applyIntent("host-1", true, { type: "build_shuttle", seq: 13 }).ok).toBe(true);
     sim.openShuttleWindowForTest();
 
@@ -149,6 +153,10 @@ describe("M4 Shuttles, Scrap Hope, Artifacts & Achievements", () => {
         y: 23,
       }).ok,
     ).toBe(true);
+
+    for (let i = 0; i < 50; i++) {
+      sim.step();
+    }
 
     const scanRes = sim.applyIntent("host-1", true, { type: "scan_artifacts", seq: 3 });
     expect(scanRes.ok).toBe(true);

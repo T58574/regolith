@@ -25,6 +25,7 @@ import {
   type PowerCableSegment,
   type PowerStats,
   type ResourceAmountMap,
+  type ResourceRateMap,
   type ResourceId,
   type RobotSnapshot,
   type SaveFile,
@@ -62,6 +63,7 @@ export interface BuildingEntity {
   y: number;
   level: 1 | 2 | 3;
   hp: number;
+  constructionProgress: number;
   faulted: boolean;
   ownerId: string;
   online: boolean;
@@ -291,6 +293,7 @@ export class SimEngine {
       y,
       level: 1,
       hp: Math.round(def.maxHp * this.techModifiers.buildingHpMult),
+      constructionProgress: defId === "hope_shuttle" ? 1 : 0,
       faulted: false,
       ownerId,
       online: true,
@@ -432,7 +435,7 @@ export class SimEngine {
       y: b.y,
       level: b.level,
       hp: b.hp,
-      faulted: b.faulted,
+      faulted: b.faulted || b.constructionProgress < 1,
     }));
     const solved = solvePowerGrid(inputs, this.isDaytime(), this.batteryKwh, {
       solarMultiplier: this.techModifiers.solarOutputMult * stormSolarFactor,
@@ -457,7 +460,11 @@ export class SimEngine {
       const maxHp = this.getEffectiveMaxHp(def.maxHp);
       const hpRatio = Math.max(0, Math.min(1, b.hp / maxHp));
 
-      if (b.hp <= 0) {
+      if (b.constructionProgress < 1) {
+        b.online = false;
+        b.efficiency = 0;
+        b.statusReason = "constructing";
+      } else if (b.hp <= 0) {
         b.online = false;
         b.efficiency = 0;
         b.statusReason = "damaged";
@@ -1334,6 +1341,26 @@ export class SimEngine {
     }
   }
 
+  private stepConstruction(): void {
+    const engineers = [...this.robots.values()].filter(
+      (r) => r.defId === "engineer_bot" || r.defId === "humanoid_ai",
+    );
+    const sorted = [...this.buildings.values()].sort((a, b) => a.id - b.id);
+    for (const b of sorted) {
+      if (b.constructionProgress >= 1) continue;
+      const def = this.data.buildingsById.get(b.defId);
+      if (!def) continue;
+      const hasNearbyEngineer = engineers.some(
+        (r) => planetSurfaceDistanceCells(r.face, r.x, r.y, b.face, b.x, b.y) <= 16,
+      );
+      const engineerMult = hasNearbyEngineer ? 1.5 : 1;
+      const durationSec = 2 + def.tier * 1.5;
+      const delta = (this.techModifiers.repairSpeedMult * engineerMult) / (durationSec * SIM_TICK_HZ);
+      const next = b.constructionProgress + delta;
+      b.constructionProgress = next >= 0.999 ? 1 : Number(next.toFixed(4));
+    }
+  }
+
   step(): void {
     this.tick += 1;
     const ticksPerSol = WORLD_PRESETS[this.preset].ticksPerSol;
@@ -1375,6 +1402,7 @@ export class SimEngine {
 
     this.stepStormHazards(weatherOut.activeDef, ticksPerSol);
     this.stepShuttle(ticksPerSol);
+    this.stepConstruction();
 
     this.refreshPowerGrid(true);
 
@@ -1495,6 +1523,44 @@ export class SimEngine {
 
     const aliveColonists = colonists.filter((c) => c.alive).length;
 
+    const resourceRates: ResourceRateMap = {};
+    for (const b of this.buildings.values()) {
+      if (!b.online || b.efficiency <= 0) continue;
+      const def = this.data.buildingsById.get(b.defId);
+      if (!def) continue;
+      const l3Mult = b.level === 3 ? 1 + this.techModifiers.l3BonusOutput : 1;
+      const lvlMult = levelThroughputMult(b.level) * l3Mult;
+      const scale = lvlMult * b.efficiency;
+      for (const [rk, perSol] of Object.entries(def.inputsPerSol)) {
+        const id = rk as ResourceId;
+        resourceRates[id] = (resourceRates[id] ?? 0) - (perSol ?? 0) * scale;
+      }
+      for (const [rk, perSol] of Object.entries(def.outputsPerSol)) {
+        const id = rk as ResourceId;
+        let yieldMult = 1;
+        if (id === "food") yieldMult *= this.techModifiers.foodOutputMult;
+        if (id === "ice") yieldMult *= 1 + this.artifactModifiers.iceYieldBonus;
+        if (def.category === "chemistry") yieldMult *= this.techModifiers.chemistryYieldMult;
+        if (id === "electronics") yieldMult *= this.techModifiers.electronicsYieldMult;
+        if (id === "fuel") yieldMult *= this.techModifiers.fuelYieldMult;
+        if (id === "rare_metals") yieldMult *= this.techModifiers.rareMetalsYieldMult;
+        resourceRates[id] = (resourceRates[id] ?? 0) + (perSol ?? 0) * scale * yieldMult;
+      }
+    }
+    if (aliveColonists > 0) {
+      resourceRates.oxygen =
+        (resourceRates.oxygen ?? 0) - aliveColonists * this.techModifiers.oxygenConsumptionMult;
+      resourceRates.water =
+        (resourceRates.water ?? 0) - aliveColonists * this.techModifiers.waterConsumptionMult;
+      resourceRates.food = (resourceRates.food ?? 0) - aliveColonists;
+    }
+    for (const rk of Object.keys(resourceRates) as ResourceId[]) {
+      const val = resourceRates[rk];
+      if (val !== undefined) {
+        resourceRates[rk] = Number(val.toFixed(1));
+      }
+    }
+
     const buildings: BuildingSnapshot[] = [...this.buildings.values()]
       .sort((a, b) => a.id - b.id)
       .map((b) => {
@@ -1508,6 +1574,7 @@ export class SimEngine {
           level: b.level,
           hp: Number(b.hp.toFixed(1)),
           maxHp: this.getEffectiveMaxHp(def.maxHp),
+          constructionProgress: b.constructionProgress,
           faulted: b.faulted,
           ownerId: b.ownerId,
           online: b.online,
@@ -1554,6 +1621,7 @@ export class SimEngine {
       discoveredArtifacts: [...this.discoveredArtifacts].sort(),
       unlockedAchievements: [...this.unlockedAchievements].sort(),
       resources: { ...this.resources },
+      resourceRates,
       logisticsPriorities: { ...this.logisticsPriorities },
       power: { ...this.powerStats },
       buildings,
@@ -1607,6 +1675,7 @@ export class SimEngine {
           y: b.y,
           level: b.level,
           hp: b.hp,
+          constructionProgress: b.constructionProgress,
           faulted: b.faulted,
           ownerId: b.ownerId,
           inputBuffer: { ...b.inputBuffer },
@@ -1693,6 +1762,7 @@ export class SimEngine {
       if (!def) throw new Error(`Save references unknown building "${b.defId}"`);
       engine.buildings.set(b.id, {
         ...b,
+        constructionProgress: b.constructionProgress ?? 1,
         faulted: b.faulted ?? false,
         online: true,
         efficiency: 1,

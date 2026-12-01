@@ -38,4 +38,23 @@ describe("deterministic spherical planet A*", () => {
     const adj = findNearestAdjacentCell(0, 16, 20, 0, 20, 20, 2, 2, blocked);
     expect(adj).toEqual({ face: 0, x: 19, y: 20 });
   });
+
+  it("moves diagonally across open terrain without corner-cutting", () => {
+    const blocked = new Set<number>();
+    const diagPath = findGridPath(0, 10, 10, 0, 14, 14, blocked);
+    expect(diagPath).toEqual([
+      { face: 0, x: 11, y: 11 },
+      { face: 0, x: 12, y: 12 },
+      { face: 0, x: 13, y: 13 },
+      { face: 0, x: 14, y: 14 },
+    ]);
+
+    // Block (11, 10) so diagonal (10,10)->(11,11) cannot cut the corner
+    blocked.add(planetCellKey(0, 11, 10));
+    const safePath = findGridPath(0, 10, 10, 0, 11, 11, blocked);
+    expect(safePath).toEqual([
+      { face: 0, x: 10, y: 11 },
+      { face: 0, x: 11, y: 11 },
+    ]);
+  });
 });

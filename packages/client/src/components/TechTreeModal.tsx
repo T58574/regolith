@@ -56,7 +56,8 @@ function formatEffect(node: TechNode, t: (key: string) => string): string {
   if (node.effect.stat && node.effect.delta !== undefined) {
     const pct = Math.round(node.effect.delta * 100);
     const sign = pct > 0 ? "+" : "";
-    return `${sign}${pct}% ${node.effect.stat.replace(/_/g, " ")}`;
+    const label = t(`stat.${node.effect.stat}`);
+    return `${sign}${pct}% ${label === `stat.${node.effect.stat}` ? node.effect.stat.replace(/_/g, " ") : label}`;
   }
   return "";
 }
@@ -212,9 +213,9 @@ export const TechTreeModal: React.FC = () => {
                     <line
                       key={`${pid}-${node.id}`}
                       x1={parent.x + 68}
-                      y1={parent.y + 24}
+                      y1={parent.y + 26}
                       x2={node.x + 68}
-                      y2={node.y + 24}
+                      y2={node.y + 26}
                       stroke={stroke}
                       strokeWidth={bothUnlocked ? 2.4 : 1.5}
                       strokeDasharray={parentUnlocked ? undefined : "4 3"}

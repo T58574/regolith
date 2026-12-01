@@ -50,6 +50,7 @@ const PLAYER_HEX: Record<PlayerColor, number> = {
 
 interface BuildingVisual {
   group: THREE.Group;
+  solidMesh: THREE.Mesh;
   sig: string;
 }
 
@@ -353,6 +354,19 @@ export function WorldViewport(): ReactElement {
     const buildingEmissiveMat = new THREE.MeshBasicMaterial({
       vertexColors: true,
       toneMapped: false,
+    });
+    const buildingConstructMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.72,
+      metalness: 0.25,
+      transparent: true,
+      opacity: 0.62,
+    });
+    const buildingScaffoldMat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      wireframe: true,
+      transparent: true,
+      opacity: 0.42,
     });
 
     // Planet terrain chunk group (216 curved chunks)
@@ -843,9 +857,16 @@ export function WorldViewport(): ReactElement {
         seen.add(b.id);
         const def = BUILDINGS_BY_ID.get(b.defId);
         if (!def) continue;
-        const sig = `${b.defId}@${b.face}:${b.x},${b.y}:L${b.level}`;
+        const prog = b.constructionProgress ?? 1;
+        const isConstructing = prog < 1;
+        const sig = `${b.defId}@${b.face}:${b.x},${b.y}:L${b.level}:C${isConstructing ? 1 : 0}`;
         const existing = buildingVisuals.get(b.id);
-        if (existing && existing.sig === sig) continue;
+        if (existing && existing.sig === sig) {
+          if (isConstructing) {
+            existing.solidMesh.scale.y = 0.15 + 0.85 * prog;
+          }
+          continue;
+        }
 
         if (existing) {
           buildingsGroup.remove(existing.group);
@@ -855,11 +876,20 @@ export function WorldViewport(): ReactElement {
         const [fw, fh] = def.footprint;
         const geos = getHighResBuildingGeos(b.defId, def.footprint, b.level);
         const grp = new THREE.Group();
-        const solidMesh = new THREE.Mesh(geos.solid, buildingSolidMat);
-        solidMesh.castShadow = true;
+        const solidMesh = new THREE.Mesh(
+          geos.solid,
+          isConstructing ? buildingConstructMat : buildingSolidMat,
+        );
+        solidMesh.castShadow = !isConstructing;
         solidMesh.receiveShadow = true;
+        if (isConstructing) {
+          solidMesh.scale.y = 0.15 + 0.85 * prog;
+        }
         grp.add(solidMesh);
-        if (geos.emissive) {
+        if (isConstructing) {
+          const scaffoldMesh = new THREE.Mesh(geos.solid, buildingScaffoldMat);
+          grp.add(scaffoldMesh);
+        } else if (geos.emissive) {
           const emMesh = new THREE.Mesh(geos.emissive, buildingEmissiveMat);
           grp.add(emMesh);
         }
@@ -873,7 +903,7 @@ export function WorldViewport(): ReactElement {
         grp.quaternion.copy(tmpQuat);
 
         buildingsGroup.add(grp);
-        buildingVisuals.set(b.id, { group: grp, sig });
+        buildingVisuals.set(b.id, { group: grp, solidMesh, sig });
         changed = true;
       }
 

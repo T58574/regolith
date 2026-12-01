@@ -26,6 +26,9 @@ export type ResourceId = z.infer<typeof ResourceIdSchema>;
 export const ResourceAmountMapSchema = z.record(ResourceIdSchema, z.number().nonnegative());
 export type ResourceAmountMap = Partial<Record<ResourceId, number>>;
 
+export const ResourceRateMapSchema = z.record(ResourceIdSchema, z.number());
+export type ResourceRateMap = Partial<Record<ResourceId, number>>;
+
 export const ResourceDefSchema = z.object({
   id: ResourceIdSchema,
   category: z.enum(["raw", "fluid", "gas", "bio", "metal", "manufactured", "chemical"]),
@@ -239,6 +242,7 @@ export type ColonistSnapshot = z.infer<typeof ColonistSnapshotSchema>;
 
 export const BuildingStatusReasonSchema = z.enum([
   "ok",
+  "constructing",
   "no_power_link",
   "brownout",
   "night_solar",
@@ -259,6 +263,7 @@ export const BuildingSnapshotSchema = z.object({
   level: z.union([z.literal(1), z.literal(2), z.literal(3)]),
   hp: z.number().nonnegative(),
   maxHp: z.number().positive(),
+  constructionProgress: z.number().min(0).max(1).optional(),
   faulted: z.boolean().optional(),
   ownerId: z.string(),
   online: z.boolean(),
@@ -457,6 +462,7 @@ export const SimSnapshotSummarySchema = z.object({
   discoveredArtifacts: z.array(z.string()),
   unlockedAchievements: z.array(z.string()),
   resources: ResourceAmountMapSchema,
+  resourceRates: ResourceRateMapSchema.optional(),
   logisticsPriorities: LogisticsPrioritiesSchema,
   power: PowerStatsSchema,
   buildings: z.array(BuildingSnapshotSchema),
@@ -563,6 +569,7 @@ export const SaveFileSchema = z.object({
         y: z.number().int(),
         level: z.union([z.literal(1), z.literal(2), z.literal(3)]),
         hp: z.number().nonnegative(),
+        constructionProgress: z.number().min(0).max(1).optional(),
         faulted: z.boolean().optional(),
         ownerId: z.string(),
         inputBuffer: ResourceAmountMapSchema,

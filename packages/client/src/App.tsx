@@ -278,6 +278,50 @@ export function App(): ReactElement {
 
   const selectedBuilding = snapshot?.buildings.find((b) => b.id === selectedBuildingId) ?? null;
   const selectedDef = selectedBuilding ? BUILDINGS_BY_ID.get(selectedBuilding.defId) ?? null : null;
+
+  let upgradeCostMult = 1;
+  if (snapshot) {
+    const unlockedSet = new Set(snapshot.unlockedTech);
+    for (const node of TECH_NODES) {
+      if (unlockedSet.has(node.id) && node.effect.stat === "upgrade_cost") {
+        upgradeCostMult += node.effect.delta ?? 0;
+      }
+    }
+    upgradeCostMult = Math.max(0.25, upgradeCostMult);
+  }
+
+  const upgradeCostEntries: Array<[ResourceId, number]> = [];
+  if (selectedBuilding && selectedDef && selectedBuilding.defId !== "hope_shuttle" && selectedBuilding.level < 3) {
+    const mult = (selectedBuilding.level === 1 ? 0.35 : 0.45) * upgradeCostMult;
+    for (const [rk, baseAmt] of Object.entries(selectedDef.cost)) {
+      upgradeCostEntries.push([rk as ResourceId, Math.max(1, Math.ceil((baseAmt ?? 0) * mult))]);
+    }
+  }
+  const canAffordUpgrade = upgradeCostEntries.every(
+    ([rk, req]) => (snapshot?.resources[rk] ?? 0) >= req,
+  );
+
+  const repairCostEntries: Array<[ResourceId, number]> = [];
+  if (selectedBuilding && selectedDef && (selectedBuilding.hp < selectedBuilding.maxHp || selectedBuilding.faulted)) {
+    const repairMap: Partial<Record<ResourceId, number>> = {};
+    const missingRatio = Math.max(0, 1 - selectedBuilding.hp / selectedBuilding.maxHp);
+    if (missingRatio > 0.01) {
+      for (const [rk, baseAmt] of Object.entries(selectedDef.cost)) {
+        const req = Math.ceil((baseAmt ?? 0) * missingRatio * 0.35);
+        if (req > 0) repairMap[rk as ResourceId] = req;
+      }
+    }
+    if (selectedBuilding.faulted) {
+      repairMap.electronics = (repairMap.electronics ?? 0) + 1;
+    }
+    for (const [rk, req] of Object.entries(repairMap)) {
+      if ((req ?? 0) > 0) repairCostEntries.push([rk as ResourceId, req!]);
+    }
+  }
+  const canAffordRepair = repairCostEntries.every(
+    ([rk, req]) => (snapshot?.resources[rk] ?? 0) >= req,
+  );
+
   const buildableList = BUILDINGS.filter(
     (b) => b.buildable && (tierFilter === 0 || b.tier === tierFilter),
   );
@@ -373,10 +417,19 @@ export function App(): ReactElement {
           {snapshot &&
             HUD_RESOURCES.map((resId) => {
               const amount = Math.floor(snapshot.resources[resId] ?? 0);
+              const rate = snapshot.resourceRates?.[resId] ?? 0;
+              const rateStr =
+                Math.abs(rate) >= 0.05 ? `${rate > 0 ? "+" : ""}${rate.toFixed(1)}` : "";
+              const rateClass = rate > 0.05 ? "pos" : rate < -0.05 ? "neg" : "";
               return (
-                <span key={resId} className="res-chip" title={t(`res.${resId}`)}>
+                <span
+                  key={resId}
+                  className={`res-chip ${rateClass}`}
+                  title={`${t(`res.${resId}`)}: ${amount}${rateStr ? ` (${rateStr}/sol)` : ""}`}
+                >
                   <ResourceIcon id={resId} size={14} />
                   <span className="res-val">{amount}</span>
+                  {rateStr && <span className={`res-rate ${rateClass}`}>{rateStr}</span>}
                 </span>
               );
             })}
@@ -584,6 +637,12 @@ export function App(): ReactElement {
                   HP {Math.round(selectedBuilding.hp)}/{selectedBuilding.maxHp} · Eff{" "}
                   {Math.round(selectedBuilding.efficiency * 100)}%
                 </span>
+                {(selectedBuilding.constructionProgress ?? 1) < 1 && (
+                  <span className="pill warn">
+                    {t("ui.constructing")}{" "}
+                    {Math.round((selectedBuilding.constructionProgress ?? 0) * 100)}%
+                  </span>
+                )}
                 {Object.entries(selectedBuilding.outputBuffer).map(([rk, amt]) =>
                   (amt ?? 0) > 0.05 ? (
                     <span key={`out-${rk}`} className="cost-pill">
@@ -604,18 +663,43 @@ export function App(): ReactElement {
                   <button
                     type="button"
                     className="hud-btn"
+                    disabled={!canAffordRepair}
+                    title={t("ui.repairCost")}
                     onClick={() => sendIntent?.({ type: "repair_building", entityId: selectedBuilding.id })}
                   >
-                    {t("ui.repair")}
+                    <span>{t("ui.repair")}</span>
+                    {repairCostEntries.map(([rk, req]) => {
+                      const short = (snapshot?.resources[rk] ?? 0) < req;
+                      return (
+                        <span key={rk} className={`btn-cost-pill ${short ? "short" : ""}`}>
+                          <ResourceIcon id={rk} size={11} />
+                          <span>{req}</span>
+                        </span>
+                      );
+                    })}
                   </button>
                 )}
                 {selectedBuilding.defId !== "hope_shuttle" && selectedBuilding.level < 3 && (
                   <button
                     type="button"
                     className="hud-btn"
+                    disabled={!canAffordUpgrade}
+                    title={t("ui.upgradeCost")}
                     onClick={() => sendIntent?.({ type: "upgrade", entityId: selectedBuilding.id })}
                   >
-                    <IconArrowUp size={13} /> {t("hud.upgrade")} L{selectedBuilding.level + 1}
+                    <IconArrowUp size={13} />
+                    <span>
+                      {t("hud.upgrade")} L{selectedBuilding.level + 1}
+                    </span>
+                    {upgradeCostEntries.map(([rk, req]) => {
+                      const short = (snapshot?.resources[rk] ?? 0) < req;
+                      return (
+                        <span key={rk} className={`btn-cost-pill ${short ? "short" : ""}`}>
+                          <ResourceIcon id={rk} size={11} />
+                          <span>{req}</span>
+                        </span>
+                      );
+                    })}
                   </button>
                 )}
                 {selectedBuilding.defId !== "hope_shuttle" && (
@@ -713,8 +797,45 @@ export function App(): ReactElement {
                           {b.powerKw >= 0 ? `+${b.powerKw}` : b.powerKw}kW
                         </span>
                       </div>
-                      <div className="dock-card-name" title={t(`building.${b.id}`)}>
+                      <div className="dock-card-name" title={t(`bdesc.${b.id}`)}>
                         {t(`building.${b.id}`)}
+                      </div>
+                      <div className="dock-card-desc" title={t(`bdesc.${b.id}`)}>
+                        {t(`bdesc.${b.id}`)}
+                      </div>
+                      <div className="dock-card-io">
+                        {Object.entries(b.inputsPerSol).map(([rk, amt]) => (
+                          <span key={`in-${rk}`} className="io-pill in" title={t(`res.${rk}`)}>
+                            -<ResourceIcon id={rk as ResourceId} size={10} />
+                            <span>{amt}</span>
+                          </span>
+                        ))}
+                        {Object.keys(b.inputsPerSol).length > 0 &&
+                          Object.keys(b.outputsPerSol).length > 0 && (
+                            <span className="io-arrow">-&gt;</span>
+                          )}
+                        {Object.entries(b.outputsPerSol).map(([rk, amt]) => (
+                          <span key={`out-${rk}`} className="io-pill out" title={t(`res.${rk}`)}>
+                            +<ResourceIcon id={rk as ResourceId} size={10} />
+                            <span>{amt}</span>
+                          </span>
+                        ))}
+                        {(b.housingCapacity ?? 0) > 0 && (
+                          <span className="io-pill util">
+                            +{b.housingCapacity} {t("ui.housing")}
+                          </span>
+                        )}
+                        {(b.batteryKwh ?? 0) > 0 && (
+                          <span className="io-pill util">+{b.batteryKwh} kWh</span>
+                        )}
+                        {(b.sciencePerSol ?? 0) > 0 && (
+                          <span className="io-pill util">+{b.sciencePerSol} SCI</span>
+                        )}
+                        {b.crewSlots > 0 && (
+                          <span className="io-pill util">
+                            {b.crewSlots} {t("ui.crew")}
+                          </span>
+                        )}
                       </div>
                       <div className="dock-card-costs">
                         {Object.entries(b.cost).map(([rk, amt]) => {

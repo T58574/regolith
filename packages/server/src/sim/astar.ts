@@ -80,21 +80,38 @@ export function findGridPath(
     const curCell = unpackPlanetCellKey(bestKey);
     const baseG = gScore[bestKey]!;
 
-    for (const nbr of getPlanetNeighbors(curCell.face, curCell.x, curCell.y)) {
-      const nk = planetCellKey(nbr.face, nbr.x, nbr.y);
-      if (closed[nk]) continue;
-      if (nk !== goalKey && blockedCells.has(nk)) continue;
+    const tryNeighbor = (nbrFace: PlanetFace, nbrX: number, nbrY: number, stepCost: number) => {
+      const nk = planetCellKey(nbrFace, nbrX, nbrY);
+      if (closed[nk]) return;
+      if (nk !== goalKey && blockedCells.has(nk)) return;
 
-      const tentativeG = baseG + 1;
+      const tentativeG = baseG + stepCost;
       if (tentativeG < gScore[nk]!) {
         cameFrom[nk] = bestKey;
         gScore[nk] = tentativeG;
-        const h = planetSurfaceDistanceCells(nbr.face, nbr.x + 0.5, nbr.y + 0.5, goalFace, gx + 0.5, gy + 0.5);
+        const h = planetSurfaceDistanceCells(nbrFace, nbrX + 0.5, nbrY + 0.5, goalFace, gx + 0.5, gy + 0.5);
         fScore[nk] = tentativeG + h;
         if (!inOpen[nk]) {
           open.push(nk);
           inOpen[nk] = 1;
         }
+      }
+    };
+
+    for (const nbr of getPlanetNeighbors(curCell.face, curCell.x, curCell.y)) {
+      tryNeighbor(nbr.face, nbr.x, nbr.y, 1);
+    }
+
+    // 8-way diagonal movement within face bounds (preventing corner-cutting)
+    for (const dx of [-1, 1] as const) {
+      for (const dy of [-1, 1] as const) {
+        const nx = curCell.x + dx;
+        const ny = curCell.y + dy;
+        if (nx < 0 || nx >= PLANET_FACE_SIZE || ny < 0 || ny >= PLANET_FACE_SIZE) continue;
+        const orthA = planetCellKey(curCell.face, nx, curCell.y);
+        const orthB = planetCellKey(curCell.face, curCell.x, ny);
+        if (blockedCells.has(orthA) || blockedCells.has(orthB)) continue;
+        tryNeighbor(curCell.face, nx, ny, Math.SQRT2);
       }
     }
   }
