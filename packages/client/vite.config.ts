@@ -23,5 +23,17 @@ export default defineConfig({
   build: {
     outDir: "dist",
     emptyOutDir: true,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes("/three/")) return "three";
+          if (id.includes("/react/") || id.includes("/react-dom/") || id.includes("/zustand/")) {
+            return "react";
+          }
+          if (id.includes("/zod/")) return "zod";
+          return undefined;
+        },
+      },
+    },
   },
 });

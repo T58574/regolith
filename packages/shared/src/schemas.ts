@@ -95,8 +95,20 @@ export const RobotDefSchema = z.object({
 });
 export type RobotDef = z.infer<typeof RobotDefSchema>;
 
+export const WeatherTypeSchema = z.enum(["dust_storm", "sand_storm", "magnetic_storm", "solar_flare"]);
+export type WeatherType = z.infer<typeof WeatherTypeSchema>;
+
+export const WeatherStateSchema = z.object({
+  phase: z.enum(["clear", "warning", "active"]),
+  type: WeatherTypeSchema.nullable(),
+  remainingSols: z.number().nonnegative(),
+  totalSols: z.number().nonnegative(),
+  nextStormInSols: z.number().nonnegative(),
+});
+export type WeatherState = z.infer<typeof WeatherStateSchema>;
+
 export const WeatherDefSchema = z.object({
-  id: z.enum(["dust_storm", "sand_storm", "magnetic_storm", "solar_flare"]),
+  id: WeatherTypeSchema,
   baseWarningSols: z.number().positive(),
   minDurationSols: z.number().positive(),
   maxDurationSols: z.number().positive(),
@@ -202,6 +214,8 @@ export const BuildingStatusReasonSchema = z.enum([
   "output_full",
   "missing_input",
   "no_crew",
+  "fault",
+  "damaged",
 ]);
 export type BuildingStatusReason = z.infer<typeof BuildingStatusReasonSchema>;
 
@@ -214,6 +228,7 @@ export const BuildingSnapshotSchema = z.object({
   level: z.union([z.literal(1), z.literal(2), z.literal(3)]),
   hp: z.number().nonnegative(),
   maxHp: z.number().positive(),
+  faulted: z.boolean().optional(),
   ownerId: z.string(),
   online: z.boolean(),
   efficiency: z.number().min(0).max(2),
@@ -328,6 +343,16 @@ export const ClientIntentSchema = z.discriminatedUnion("type", [
     robotType: z.string().min(1),
   }),
   z.object({
+    type: z.literal("unlock_tech"),
+    seq: z.number().int().nonnegative(),
+    techId: z.string().min(1),
+  }),
+  z.object({
+    type: z.literal("repair_building"),
+    seq: z.number().int().nonnegative(),
+    entityId: z.number().int().positive(),
+  }),
+  z.object({
     type: z.literal("save_game"),
     seq: z.number().int().nonnegative(),
     slot: SaveSlotIdSchema,
@@ -373,6 +398,10 @@ export const SimSnapshotSummarySchema = z.object({
   buildingCount: z.number().int().nonnegative(),
   colonistCount: z.number().int().nonnegative(),
   housingCapacity: z.number().int().nonnegative(),
+  science: z.number().nonnegative(),
+  sciencePerSol: z.number().nonnegative(),
+  unlockedTech: z.array(z.string()),
+  weather: WeatherStateSchema,
   resources: ResourceAmountMapSchema,
   logisticsPriorities: LogisticsPrioritiesSchema,
   power: PowerStatsSchema,
@@ -461,6 +490,9 @@ export const SaveFileSchema = z.object({
     nextEntityId: z.number().int().positive(),
     speed: z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(4)]),
     batteryKwh: z.number().nonnegative(),
+    science: z.number().nonnegative().optional(),
+    unlockedTech: z.array(z.string()).optional(),
+    weather: WeatherStateSchema.optional(),
     resources: ResourceAmountMapSchema,
     logisticsPriorities: LogisticsPrioritiesSchema.optional(),
     buildings: z.array(
@@ -472,6 +504,7 @@ export const SaveFileSchema = z.object({
         y: z.number().int(),
         level: z.union([z.literal(1), z.literal(2), z.literal(3)]),
         hp: z.number().nonnegative(),
+        faulted: z.boolean().optional(),
         ownerId: z.string(),
         inputBuffer: ResourceAmountMapSchema,
         outputBuffer: ResourceAmountMapSchema,

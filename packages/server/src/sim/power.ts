@@ -15,6 +15,15 @@ export interface PowerNodeInput {
   y: number;
   level: 1 | 2 | 3;
   hp: number;
+  faulted?: boolean;
+}
+
+export interface PowerGridModifiers {
+  solarMultiplier?: number;
+  nuclearMultiplier?: number;
+  batteryCapacityMult?: number;
+  cableLossDelta?: number;
+  junctionOverheadDelta?: number;
 }
 
 export interface PowerNodeResult {
@@ -57,7 +66,13 @@ export function solvePowerGrid(
   inputs: PowerNodeInput[],
   isDay: boolean,
   currentBatteryKwh: number,
+  modifiers?: PowerGridModifiers,
 ): PowerSolveResult {
+  const solarMult = modifiers?.solarMultiplier ?? 1;
+  const nuclearMult = modifiers?.nuclearMultiplier ?? 1;
+  const batteryCapMult = modifiers?.batteryCapacityMult ?? 1;
+  const lossPerCell = Math.max(0.005, LOSS_PER_CELL + (modifiers?.cableLossDelta ?? 0));
+  const junctionOverhead = Math.max(0.01, JUNCTION_FIXED_OVERHEAD + (modifiers?.junctionOverheadDelta ?? 0));
   const sorted = [...inputs].sort((a, b) => a.id - b.id);
   const byId = new Map(sorted.map((n) => [n.id, n]));
 
@@ -75,8 +90,8 @@ export function solvePowerGrid(
       const maxRange = isJunctionEdge ? JUNCTION_LINK_RADIUS : STANDARD_LINK_RADIUS;
       if (dist <= maxRange) {
         const edgeLoss = isJunctionEdge
-          ? JUNCTION_FIXED_OVERHEAD + dist * JUNCTION_TRUNK_LOSS_PER_CELL
-          : dist * LOSS_PER_CELL;
+          ? junctionOverhead + dist * JUNCTION_TRUNK_LOSS_PER_CELL
+          : dist * lossPerCell;
         adj.get(a.id)!.push({ to: b.id, dist, edgeLoss });
         adj.get(b.id)!.push({ to: a.id, dist, edgeLoss });
       }
@@ -181,16 +196,25 @@ export function solvePowerGrid(
     nodes.set(n.id, { connected, lossFraction: loss ?? 1 });
 
     const hpFactor = Math.max(0, Math.min(1, n.hp / n.def.maxHp));
-    if (connected) {
-      batteryMaxKwh += (n.def.batteryKwh ?? 0) * (n.level === 1 ? 1 : n.level === 2 ? 1.4 : 1.85);
+    const operational = !n.faulted && n.hp > 0;
+    if (connected && operational) {
+      batteryMaxKwh +=
+        (n.def.batteryKwh ?? 0) *
+        (n.level === 1 ? 1 : n.level === 2 ? 1.4 : 1.85) *
+        batteryCapMult;
     }
 
-    if (n.def.powerKw > 0) {
+    if (n.def.powerKw > 0 && operational) {
       const solarBlocked = n.def.daylightOnly && !isDay;
       if (!solarBlocked) {
-        supplyKw += n.def.powerKw * levelPowerMultiplier(n.level, true) * hpFactor;
+        const isNuclear =
+          n.def.id === "rtg_array" ||
+          n.def.id === "fission_reactor" ||
+          n.def.id === "fusion_reactor";
+        const typeMult = n.def.daylightOnly ? solarMult : isNuclear ? nuclearMult : 1;
+        supplyKw += n.def.powerKw * levelPowerMultiplier(n.level, true) * hpFactor * typeMult;
       }
-    } else if (n.def.powerKw < 0 && connected) {
+    } else if (n.def.powerKw < 0 && connected && operational) {
       const baseDemand = Math.abs(n.def.powerKw) * levelPowerMultiplier(n.level, false);
       const effectiveDemand = baseDemand / Math.max(0.15, 1 - (loss ?? 0));
       demandKw += effectiveDemand;

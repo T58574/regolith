@@ -28,12 +28,22 @@ import {
   type SaveFile,
   type SimSnapshotSummary,
   type SpeedMultiplier,
+  type WeatherDef,
+  type WeatherState,
+  type WeatherType,
   type WorldPresetId,
 } from "@marscolony/shared";
 import type { GameDataBundle } from "../dataLoader.js";
 import { findGridPath, findNearestAdjacentCell } from "./astar.js";
 import { colonistEfficiency, stepColonists, type ColonistEntity } from "./colonists.js";
 import { solvePowerGrid } from "./power.js";
+import {
+  computeTechModifiers,
+  scaleResourceCost,
+  validateTechUnlock,
+  type TechModifiers,
+} from "./tech.js";
+import { createInitialWeatherState, stepWeather } from "./weather.js";
 
 export interface BuildingEntity {
   id: number;
@@ -43,6 +53,7 @@ export interface BuildingEntity {
   y: number;
   level: 1 | 2 | 3;
   hp: number;
+  faulted: boolean;
   ownerId: string;
   online: boolean;
   efficiency: number;
@@ -143,6 +154,12 @@ export class SimEngine {
   private speed: SpeedMultiplier = 1;
   private batteryKwh = 160;
   private housingCapacity = 6;
+  private science = 0;
+  private sciencePerSol = 1;
+  private unlockedTech = new Set<string>();
+  private techModifiers: TechModifiers;
+  private weather: WeatherState;
+  private weatherById: Map<WeatherType, WeatherDef>;
   private resources: Record<ResourceId, number>;
   private logisticsPriorities: LogisticsPriorities;
   private buildings = new Map<number, BuildingEntity>();
@@ -166,6 +183,9 @@ export class SimEngine {
     this.preset = preset;
     this.terrain = generateMarsTerrain(this.seed);
     this.prng = new Mulberry32(this.seed);
+    this.techModifiers = computeTechModifiers(this.unlockedTech, this.data.techById);
+    this.weatherById = new Map(this.data.weather.map((w) => [w.id, w]));
+    this.weather = createInitialWeatherState(this.prng);
     this.logisticsPriorities = { ...DEFAULT_PRIORITIES };
     this.resources = {
       regolith: INITIAL_RESOURCES.regolith ?? 0,
@@ -239,7 +259,8 @@ export class SimEngine {
       x,
       y,
       level: 1,
-      hp: def.maxHp,
+      hp: Math.round(def.maxHp * this.techModifiers.buildingHpMult),
+      faulted: false,
       ownerId,
       online: true,
       efficiency: 1,
@@ -325,6 +346,28 @@ export class SimEngine {
     this.resources[id] = Math.max(0, amount);
   }
 
+  addScienceForTest(amount: number): void {
+    this.science = Math.max(0, this.science + amount);
+  }
+
+  getBuildingMutable(id: number): BuildingEntity | undefined {
+    return this.buildings.get(id);
+  }
+
+  triggerStormForTest(type: WeatherType, phase: "warning" | "active", remainingSols: number): void {
+    this.weather = {
+      phase,
+      type,
+      remainingSols,
+      totalSols: remainingSols,
+      nextStormInSols: 0,
+    };
+  }
+
+  private getEffectiveMaxHp(defMaxHp: number): number {
+    return Math.round(defMaxHp * this.techModifiers.buildingHpMult);
+  }
+
   isDaytime(): boolean {
     const presetCfg = WORLD_PRESETS[this.preset];
     const solProgress = (this.tick % presetCfg.ticksPerSol) / presetCfg.ticksPerSol;
@@ -332,6 +375,18 @@ export class SimEngine {
   }
 
   private refreshPowerGrid(advanceBattery = true): void {
+    const activeStorm =
+      this.weather.phase === "active" && this.weather.type
+        ? this.weatherById.get(this.weather.type) ?? null
+        : null;
+    const stormSolarFactor = activeStorm
+      ? Math.min(
+          1.5,
+          activeStorm.solarMultiplier +
+            this.techModifiers.solarStormResistance * (1 - activeStorm.solarMultiplier),
+        )
+      : 1;
+
     const inputs = [...this.buildings.values()].map((b) => ({
       id: b.id,
       def: this.data.buildingsById.get(b.defId)!,
@@ -340,8 +395,15 @@ export class SimEngine {
       y: b.y,
       level: b.level,
       hp: b.hp,
+      faulted: b.faulted,
     }));
-    const solved = solvePowerGrid(inputs, this.isDaytime(), this.batteryKwh);
+    const solved = solvePowerGrid(inputs, this.isDaytime(), this.batteryKwh, {
+      solarMultiplier: this.techModifiers.solarOutputMult * stormSolarFactor,
+      nuclearMultiplier: this.techModifiers.nuclearOutputMult,
+      batteryCapacityMult: this.techModifiers.batteryCapacityMult,
+      cableLossDelta: this.techModifiers.cableLossDelta,
+      junctionOverheadDelta: this.techModifiers.junctionOverheadDelta,
+    });
     if (advanceBattery) {
       this.batteryKwh = solved.nextBatteryKwh;
     }
@@ -355,9 +417,18 @@ export class SimEngine {
       const def = this.data.buildingsById.get(b.defId)!;
       const node = solved.nodes.get(b.id);
       const connected = node?.connected ?? false;
-      const hpRatio = Math.max(0, Math.min(1, b.hp / def.maxHp));
+      const maxHp = this.getEffectiveMaxHp(def.maxHp);
+      const hpRatio = Math.max(0, Math.min(1, b.hp / maxHp));
 
-      if (!connected) {
+      if (b.hp <= 0) {
+        b.online = false;
+        b.efficiency = 0;
+        b.statusReason = "damaged";
+      } else if (b.faulted) {
+        b.online = false;
+        b.efficiency = 0;
+        b.statusReason = "fault";
+      } else if (!connected) {
         b.online = false;
         b.efficiency = 0;
         b.statusReason = "no_power_link";
@@ -391,6 +462,9 @@ export class SimEngine {
         if (!def || !def.buildable) {
           return { ok: false, reason: "unknown_or_unbuildable_building" };
         }
+        if (def.requiredTech && !this.unlockedTech.has(def.requiredTech)) {
+          return { ok: false, reason: "tech_required" };
+        }
         const [w, h] = def.footprint;
         if (!isPlanetFootprintInBounds(intent.face, intent.x, intent.y, w, h)) {
           return { ok: false, reason: "out_of_bounds" };
@@ -407,13 +481,14 @@ export class SimEngine {
             }
           }
         }
-        for (const [resKey, amount] of Object.entries(def.cost)) {
+        const scaledCost = scaleResourceCost(def.cost, this.techModifiers.buildCostMult);
+        for (const [resKey, amount] of Object.entries(scaledCost)) {
           const id = resKey as ResourceId;
           if ((this.resources[id] ?? 0) < (amount ?? 0)) {
             return { ok: false, reason: `insufficient_${id}` };
           }
         }
-        for (const [resKey, amount] of Object.entries(def.cost)) {
+        for (const [resKey, amount] of Object.entries(scaledCost)) {
           const id = resKey as ResourceId;
           this.resources[id] = Number(((this.resources[id] ?? 0) - (amount ?? 0)).toFixed(4));
         }
@@ -421,7 +496,7 @@ export class SimEngine {
         this.lastUndoByPlayer.set(playerId, {
           kind: "build",
           entityId: created.id,
-          refundCost: { ...def.cost },
+          refundCost: { ...scaledCost },
         });
         this.refreshPowerGrid(false);
         return { ok: true };
@@ -432,11 +507,11 @@ export class SimEngine {
         if (entity.defId === "hope_shuttle") return { ok: false, reason: "cannot_upgrade_hope" };
         if (entity.level >= 3) return { ok: false, reason: "already_max_level" };
         const def = this.data.buildingsById.get(entity.defId)!;
-        const mult = entity.level === 1 ? 0.35 : 0.45;
+        const mult = (entity.level === 1 ? 0.35 : 0.45) * this.techModifiers.upgradeCostMult;
         const upgradeCost: ResourceAmountMap = {};
         for (const [resKey, baseAmt] of Object.entries(def.cost)) {
           const id = resKey as ResourceId;
-          const req = Math.ceil((baseAmt ?? 0) * mult);
+          const req = Math.max(1, Math.ceil((baseAmt ?? 0) * mult));
           upgradeCost[id] = req;
           if ((this.resources[id] ?? 0) < req) {
             return { ok: false, reason: `insufficient_${id}` };
@@ -526,6 +601,9 @@ export class SimEngine {
             reason: rDef.tier >= 3 ? "requires_robot_factory" : "requires_rover_bay",
           };
         }
+        if (!this.techModifiers.unlockedRobots.has(rDef.id)) {
+          return { ok: false, reason: "tech_required" };
+        }
 
         for (const [resKey, amt] of Object.entries(rDef.cost)) {
           const id = resKey as ResourceId;
@@ -557,6 +635,65 @@ export class SimEngine {
         this.spawnRobotInternal(rDef.id, spawnCell.face, spawnCell.x, spawnCell.y, playerId);
         return { ok: true };
       }
+      case "unlock_tech": {
+        const check = validateTechUnlock(
+          intent.techId,
+          this.unlockedTech,
+          this.data.techById,
+          this.data.tech,
+          this.science,
+        );
+        if (!check.ok) {
+          return { ok: false, reason: check.reason };
+        }
+        this.science = Number((this.science - check.node.cost).toFixed(4));
+        this.unlockedTech.add(check.node.id);
+        const prevHpMult = this.techModifiers.buildingHpMult;
+        this.techModifiers = computeTechModifiers(this.unlockedTech, this.data.techById);
+        if (this.techModifiers.buildingHpMult > prevHpMult) {
+          const ratio = this.techModifiers.buildingHpMult / prevHpMult;
+          for (const b of this.buildings.values()) {
+            b.hp = Math.round(b.hp * ratio);
+          }
+        }
+        this.refreshPowerGrid(false);
+        return { ok: true };
+      }
+      case "repair_building": {
+        const entity = this.buildings.get(intent.entityId);
+        if (!entity) return { ok: false, reason: "entity_not_found" };
+        const def = this.data.buildingsById.get(entity.defId)!;
+        const maxHp = this.getEffectiveMaxHp(def.maxHp);
+        if (entity.hp >= maxHp && !entity.faulted) {
+          return { ok: false, reason: "already_full_hp" };
+        }
+        const missingRatio = Math.max(0, 1 - entity.hp / maxHp);
+        const repairCost: ResourceAmountMap = {};
+        if (missingRatio > 0.01) {
+          for (const [resKey, baseAmt] of Object.entries(def.cost)) {
+            const id = resKey as ResourceId;
+            const req = Math.ceil((baseAmt ?? 0) * missingRatio * 0.35);
+            if (req > 0) repairCost[id] = req;
+          }
+        }
+        if (entity.faulted) {
+          repairCost.electronics = (repairCost.electronics ?? 0) + 1;
+        }
+        for (const [resKey, req] of Object.entries(repairCost)) {
+          const id = resKey as ResourceId;
+          if ((this.resources[id] ?? 0) < (req ?? 0)) {
+            return { ok: false, reason: `insufficient_${id}` };
+          }
+        }
+        for (const [resKey, req] of Object.entries(repairCost)) {
+          const id = resKey as ResourceId;
+          this.resources[id] = Number(((this.resources[id] ?? 0) - (req ?? 0)).toFixed(4));
+        }
+        entity.hp = maxHp;
+        entity.faulted = false;
+        this.refreshPowerGrid(false);
+        return { ok: true };
+      }
       default:
         return { ok: true };
     }
@@ -565,11 +702,10 @@ export class SimEngine {
   private stepProduction(): void {
     const ticksPerSol = WORLD_PRESETS[this.preset].ticksPerSol;
     const sorted = [...this.buildings.values()].sort((a, b) => a.id - b.id);
+    let totalSciencePerSol = 0;
 
     for (const b of sorted) {
       const def = this.data.buildingsById.get(b.defId)!;
-      const outEntries = Object.entries(def.outputsPerSol);
-      if (outEntries.length === 0) continue;
       if (!b.online || b.efficiency <= 0) continue;
 
       let crewMult = 1;
@@ -581,13 +717,25 @@ export class SimEngine {
         }
       }
 
-      const cap = def.bufferCapacity * levelThroughputMult(b.level);
+      const l3Mult = b.level === 3 ? 1 + this.techModifiers.l3BonusOutput : 1;
+      const lvlMult = levelThroughputMult(b.level) * l3Mult;
+
+      if ((def.sciencePerSol ?? 0) > 0) {
+        const rate = (def.sciencePerSol ?? 0) * lvlMult * b.efficiency * crewMult * this.techModifiers.scienceRateMult;
+        totalSciencePerSol += rate;
+        this.science = Number((this.science + rate / ticksPerSol).toFixed(4));
+      }
+
+      const outEntries = Object.entries(def.outputsPerSol);
+      if (outEntries.length === 0) continue;
+
+      const cap = def.bufferCapacity * levelThroughputMult(b.level) * this.techModifiers.bufferCapacityMult;
       if (sumBuffer(b.outputBuffer) >= cap) {
         b.statusReason = "output_full";
         continue;
       }
 
-      const scale = (levelThroughputMult(b.level) * b.efficiency * crewMult) / ticksPerSol;
+      const scale = (lvlMult * b.efficiency * crewMult) / ticksPerSol;
       const inEntries = Object.entries(def.inputsPerSol);
 
       let hasInputs = true;
@@ -612,12 +760,20 @@ export class SimEngine {
 
       for (const [resKey, perSol] of outEntries) {
         const resId = resKey as ResourceId;
-        const produced = (perSol ?? 0) * scale;
+        let yieldMult = 1;
+        if (resId === "food") yieldMult *= this.techModifiers.foodOutputMult;
+        if (def.category === "chemistry") yieldMult *= this.techModifiers.chemistryYieldMult;
+        if (resId === "electronics") yieldMult *= this.techModifiers.electronicsYieldMult;
+        if (resId === "fuel") yieldMult *= this.techModifiers.fuelYieldMult;
+        if (resId === "rare_metals") yieldMult *= this.techModifiers.rareMetalsYieldMult;
+        const produced = (perSol ?? 0) * scale * yieldMult;
         const room = Math.max(0, cap - sumBuffer(b.outputBuffer));
         const added = Math.min(room, produced);
         b.outputBuffer[resId] = Number(((b.outputBuffer[resId] ?? 0) + added).toFixed(4));
       }
     }
+
+    this.sciencePerSol = Number(totalSciencePerSol.toFixed(2));
   }
 
   private findDepotTarget(fromFace: PlanetFace, fromX: number, fromY: number): BuildingEntity | null {
@@ -779,7 +935,16 @@ export class SimEngine {
         }
       }
 
-      const stepDist = rDef.speedCellsPerSec / SIM_TICK_HZ;
+      const activeStorm =
+        this.weather.phase === "active" && this.weather.type
+          ? this.weatherById.get(this.weather.type) ?? null
+          : null;
+      const stormRobotSpeed = activeStorm ? activeStorm.robotSpeedMultiplier : 1;
+      const humanoidBonus = r.defId === "humanoid_ai" ? this.techModifiers.humanoidEfficiencyMult : 1;
+      const stepDist =
+        (rDef.speedCellsPerSec * this.techModifiers.robotSpeedMult * humanoidBonus * stormRobotSpeed) /
+        SIM_TICK_HZ;
+      const effectiveCargo = rDef.cargoCapacity * this.techModifiers.robotCargoMult * humanoidBonus;
       if (r.path.length > 0) {
         const nextNode = r.path[0]!;
         const moved = advanceAlongPlanetSurface(
@@ -813,12 +978,12 @@ export class SimEngine {
         const isDepotSource = src.defId === "storage_depot" || src.defId === "hope_shuttle";
         if (isDepotSource) {
           const avail = this.resources[resId] ?? 0;
-          const take = Math.min(rDef.cargoCapacity, avail);
+          const take = Math.min(effectiveCargo, avail);
           this.resources[resId] = Number((avail - take).toFixed(4));
           r.cargoAmount = Number(take.toFixed(4));
         } else {
           const avail = src.outputBuffer[resId] ?? 0;
-          const take = Math.min(rDef.cargoCapacity, avail);
+          const take = Math.min(effectiveCargo, avail);
           src.outputBuffer[resId] = Number((avail - take).toFixed(4));
           r.cargoAmount = Number(take.toFixed(4));
         }
@@ -865,6 +1030,53 @@ export class SimEngine {
         r.jobDestId = null;
         r.state = "idle";
       }
+
+      // Autonomous field repair for engineer_bot and humanoid_ai when idle
+      if (r.state === "idle" && rDef.capabilities.includes("repair")) {
+        const repairAmt = (12 * this.techModifiers.repairSpeedMult * humanoidBonus) / SIM_TICK_HZ;
+        for (const b of sortedBuildings) {
+          const bDef = this.data.buildingsById.get(b.defId)!;
+          const maxHp = this.getEffectiveMaxHp(bDef.maxHp);
+          if (b.hp < maxHp || b.faulted) {
+            const dist = planetSurfaceDistanceCells(r.face, r.x + 0.5, r.y + 0.5, b.face, b.x + 0.5, b.y + 0.5);
+            if (dist <= 16) {
+              b.hp = Number(Math.min(maxHp, b.hp + repairAmt).toFixed(2));
+              if (b.faulted && b.hp >= maxHp * 0.5) {
+                b.faulted = false;
+              }
+              break;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  private stepStormHazards(activeDef: WeatherDef | null, ticksPerSol: number): void {
+    if (!activeDef) return;
+    const sorted = [...this.buildings.values()].sort((a, b) => a.id - b.id);
+    const wearFactor = this.techModifiers.stormDamageTakenMult / ticksPerSol;
+
+    for (const b of sorted) {
+      const def = this.data.buildingsById.get(b.defId)!;
+      const maxHp = this.getEffectiveMaxHp(def.maxHp);
+      const minHp = b.defId === "hope_shuttle" ? maxHp * 0.1 : 0;
+      if (activeDef.buildingWearPerSol > 0 && b.hp > minHp) {
+        const dmg = activeDef.buildingWearPerSol * wearFactor;
+        b.hp = Number(Math.max(minHp, b.hp - dmg).toFixed(3));
+      }
+      if (
+        activeDef.electronicsFaultChancePerSol > 0 &&
+        b.defId !== "hope_shuttle" &&
+        b.online &&
+        !b.faulted &&
+        def.powerKw < 0
+      ) {
+        const chance = activeDef.electronicsFaultChancePerSol / ticksPerSol;
+        if (this.prng.next() < chance) {
+          b.faulted = true;
+        }
+      }
     }
   }
 
@@ -874,6 +1086,25 @@ export class SimEngine {
     if (this.tick % ticksPerSol === 0) {
       this.prng.next();
     }
+
+    let commTowerLevel = 0;
+    for (const b of this.buildings.values()) {
+      if (b.defId === "comm_tower" && b.online && b.level > commTowerLevel) {
+        commTowerLevel = b.level;
+      }
+    }
+    const weatherOut = stepWeather({
+      state: this.weather,
+      weatherDefs: this.data.weather,
+      weatherById: this.weatherById,
+      ticksPerSol,
+      prng: this.prng,
+      commTowerLevel,
+      stormWarningBonus: this.techModifiers.stormWarningBonus,
+    });
+    this.weather = weatherOut.state;
+    this.stepStormHazards(weatherOut.activeDef, ticksPerSol);
+
     this.refreshPowerGrid(true);
 
     const staffableBuildings = [...this.buildings.values()].map((b) => ({
@@ -890,6 +1121,15 @@ export class SimEngine {
       this.resources,
       ticksPerSol,
       this.isDaytime(),
+      {
+        waterConsumptionMult: this.techModifiers.waterConsumptionMult,
+        oxygenConsumptionMult: this.techModifiers.oxygenConsumptionMult,
+        radiationDamageMult: this.techModifiers.radiationDamageMult,
+        mhRecoveryMult: this.techModifiers.mhRecoveryMult,
+        colonistEfficiencyMult: this.techModifiers.colonistEfficiencyMult,
+        stormAlert: this.weather.phase !== "clear",
+        radiationPerSol: weatherOut.activeDef?.radiationPerSol ?? 0,
+      },
     );
     this.staffingMultipliers = colOut.staffingMultiplier;
     this.housingCapacity = colOut.housingCapacity;
@@ -939,8 +1179,9 @@ export class SimEngine {
           x: b.x,
           y: b.y,
           level: b.level,
-          hp: b.hp,
-          maxHp: def.maxHp,
+          hp: Number(b.hp.toFixed(1)),
+          maxHp: this.getEffectiveMaxHp(def.maxHp),
+          faulted: b.faulted,
           ownerId: b.ownerId,
           online: b.online,
           efficiency: b.efficiency,
@@ -977,6 +1218,10 @@ export class SimEngine {
       buildingCount: this.buildings.size,
       colonistCount: aliveColonists,
       housingCapacity: this.housingCapacity,
+      science: Number(this.science.toFixed(1)),
+      sciencePerSol: this.sciencePerSol,
+      unlockedTech: [...this.unlockedTech].sort(),
+      weather: { ...this.weather },
       resources: { ...this.resources },
       logisticsPriorities: { ...this.logisticsPriorities },
       power: { ...this.powerStats },
@@ -1013,6 +1258,9 @@ export class SimEngine {
         nextEntityId: this.nextEntityId,
         speed: this.speed,
         batteryKwh: this.batteryKwh,
+        science: this.science,
+        unlockedTech: [...this.unlockedTech].sort(),
+        weather: { ...this.weather },
         resources: { ...this.resources },
         logisticsPriorities: { ...this.logisticsPriorities },
         buildings: buildings.map((b) => ({
@@ -1023,6 +1271,7 @@ export class SimEngine {
           y: b.y,
           level: b.level,
           hp: b.hp,
+          faulted: b.faulted,
           ownerId: b.ownerId,
           inputBuffer: { ...b.inputBuffer },
           outputBuffer: { ...b.outputBuffer },
@@ -1071,6 +1320,12 @@ export class SimEngine {
     engine.nextEntityId = save.world.nextEntityId;
     engine.speed = save.world.speed;
     engine.batteryKwh = save.world.batteryKwh;
+    engine.science = save.world.science ?? 0;
+    engine.unlockedTech = new Set(save.world.unlockedTech ?? []);
+    engine.techModifiers = computeTechModifiers(engine.unlockedTech, data.techById);
+    if (save.world.weather) {
+      engine.weather = { ...save.world.weather };
+    }
     engine.logisticsPriorities = {
       ...DEFAULT_PRIORITIES,
       ...(save.world.logisticsPriorities ?? {}),
@@ -1089,6 +1344,7 @@ export class SimEngine {
       if (!def) throw new Error(`Save references unknown building "${b.defId}"`);
       engine.buildings.set(b.id, {
         ...b,
+        faulted: b.faulted ?? false,
         online: true,
         efficiency: 1,
         statusReason: "ok",

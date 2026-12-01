@@ -1,6 +1,6 @@
 # Project Journal — Mars Colony
 
-- `last_updated`: 2026-11-30T21:41:00Z
+- `last_updated`: 2026-12-01T20:47:00Z
 - `scope`: Mars Colony multiplayer voxel survival sandbox (monorepo, docs, data, sim, renderer, LAN hosting)
 - `owner`: Project maintainers
 
@@ -8,7 +8,8 @@
 
 ## Current State
 
-- **2026-11-30** — Planetary Scale & High-Detail Visual/UI Overhaul complete and verified locally. Replaced the flat `64x64` map with a full buildable cubed-sphere Mars planet (`6 faces x 48x48 = 13,824` cells, `216` terrain chunks, seamless 3D spherical noise, North/South polar ice caps, Valles Marineris canyon, 28 impact craters, cross-face A*/power/colonist simulation, `SAVE_SCHEMA_VERSION = 2`). Upgraded graphics to `0.25m` micro-voxel buildings (`12x12` / `24x24` per footprint), articulated 3D EVA astronauts and 6-wheel NASA-style Mars rovers, `ACESFilmicToneMapping` + PMREM Mars sky reflections + starfield + Fresnel atmosphere + Phobos, 1-micro-voxel (`0.24m`) 3D ground cables hugging curved terrain, gimbal-lock-free ground-to-orbit camera, bottom Build Dock with real 3D isometric model previews, inline SVG icons for all 13 resources, and collapsible Crew/Robots side drawer. — `verified-this-turn` — Next milestone: M3 Tech Tree (62-node PoE canvas) & Weather/Storms/Repair.
+- **2026-12-01** — **M3 Tech Tree & Weather/Storms/Repair complete and verified locally.** Implemented 62-node Tech Tree simulation (`packages/server/src/sim/tech.ts`, science accumulation, prerequisite & 5-keystone mutual exclusion validation, building/robot unlocks, and numeric modifiers across power/colonists/production/robots), 4-type deterministic weather & storm cycle (`packages/server/src/sim/weather.ts`, `comm_tower` warning multiplier, solar attenuation, building HP erosion, electronics faults, radiation & storm shelter AI, manual `repair_building` + autonomous `engineer_bot`/`humanoid_ai` field repair), interactive PoE-style pan/zoom Tech Tree canvas (`TechTreeModal.tsx`), HUD storm indicator, 3D storm lighting FX in `WorldViewport.tsx`, and full EN/RU localization. — `verified-this-turn` — Next milestone: M4 (Shuttle System / Earth Trade & Return Crew, Scrapping *Hope*, 8 Mars Artifacts, 32 Achievements).
+- **2026-11-30** — Planetary Scale & High-Detail Visual/UI Overhaul complete and verified locally. Replaced the flat `64x64` map with a full buildable cubed-sphere Mars planet (`6 faces x 48x48 = 13,824` cells, `216` terrain chunks, seamless 3D spherical noise, North/South polar ice caps, Valles Marineris canyon, 28 impact craters, cross-face A*/power/colonist simulation, `SAVE_SCHEMA_VERSION = 2`). — `verified-earlier`
 
 ## Active Decisions
 
@@ -36,10 +37,10 @@
 
 ## Hygiene Debt
 
-- **2026-11-30** — `Task.txt` remains in repo root as original draft brief; archive into `docs/archive/Task.v0.txt` during M3 cleanup.
-- **2026-11-30** — Client main JS bundle is ~875 kB (Three.js + React + Zod); split vendor chunks via Vite `manualChunks` in M3.
+- None open; `Task.txt` archived to `docs/archive/Task.v0.txt` and Vite `manualChunks` vendor splitting applied (`index` 135.85 kB, `react` 223.83 kB, `three` 482.42 kB, `zod` 55.66 kB).
 
 ## Verification Log
 
+- **2026-12-01** — Verified full M3 gate locally: `typecheck` (3 packages), `lint` (ESLint + no-emoji), `test` (10 files, 30/30 passing including `m3.test.ts`), and `build` (shared + server + Vite client with `manualChunks`). Source: `verified-this-turn`.
 - **2026-11-30** — Verified full M0, M1, and M2 gates locally and on Windows LAN host (M2 commit `8317c7c`). Source: `verified-earlier`.
 - **2026-11-30** — Verified full Spherical Mars Planet + Visual/UI Overhaul gate locally: `typecheck` (3 packages), `lint` (ESLint + no-emoji), `test` (9 files, 27/27 passing including 55,296-edge cubed-sphere symmetry & 13,824-cell connectivity), `build` (shared + server + Vite client), `bench` (3000 ticks, avg `0.0608 ms`, p95 `0.1137 ms`), and live HTTP+WS smoke test (equatorial + North Polar Cap Face 4 builds, ground cable generation, polar ping, `schemaVersion: 2` save/export, undo, reload). Source: `verified-this-turn`.

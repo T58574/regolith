@@ -971,8 +971,32 @@ export function WorldViewport(): ReactElement {
 
         const localDayDot = focusDir.dot(sunDir);
         const dayFactor = Math.max(0, Math.min(1, localDayDot * 1.8 + 0.35));
-        sun.intensity = 1.85 + dayFactor * 0.55;
-        hemi.intensity = 0.32 + dayFactor * 0.42;
+        let sunIntensity = 1.85 + dayFactor * 0.55;
+        const hemiIntensity = 0.32 + dayFactor * 0.42;
+
+        if (snap.weather.phase === "active") {
+          if (snap.weather.type === "dust_storm") {
+            sunIntensity *= 0.65;
+            sun.color.set("#e59b6b");
+            hemi.color.set("#d98b5f");
+          } else if (snap.weather.type === "sand_storm") {
+            sunIntensity *= 0.42;
+            sun.color.set("#c96b3b");
+            hemi.color.set("#b35a30");
+          } else if (snap.weather.type === "magnetic_storm") {
+            sun.color.set("#b8d4ff");
+            hemi.color.set("#7dd3fc");
+          } else if (snap.weather.type === "solar_flare") {
+            sunIntensity *= 1.35;
+            sun.color.set("#fff0b3");
+            hemi.color.set("#ffd180");
+          }
+        } else {
+          sun.color.set("#ffe4c4");
+          hemi.color.set("#ffd8b5");
+        }
+        sun.intensity = sunIntensity;
+        hemi.intensity = hemiIntensity;
 
         if (now - lastShadowRefreshAt > 450) {
           lastShadowRefreshAt = now;

@@ -71,6 +71,7 @@ interface ColonyStore {
   showBuildDock: boolean;
   sidePanel: SidePanelTab;
   showSavesModal: boolean;
+  showTechTree: boolean;
   locale: LocaleCode;
   buildModeDefId: string | null;
   selectedBuildingId: number | null;
@@ -101,6 +102,7 @@ interface ColonyStore {
   toggleSidePanel: (tab: "crew" | "robots") => void;
   setSidePanel: (tab: SidePanelTab) => void;
   setShowSavesModal: (open: boolean) => void;
+  setShowTechTree: (open: boolean) => void;
   setLocale: (locale: LocaleCode) => void;
   setBuildModeDefId: (defId: string | null) => void;
   setSelectedBuildingId: (id: number | null) => void;
@@ -138,6 +140,7 @@ export const useColonyStore = create<ColonyStore>((set) => ({
   showBuildDock: true,
   sidePanel: null,
   showSavesModal: false,
+  showTechTree: false,
   locale: initialLocale,
   buildModeDefId: null,
   selectedBuildingId: null,
@@ -164,6 +167,7 @@ export const useColonyStore = create<ColonyStore>((set) => ({
     set((s) => ({ sidePanel: s.sidePanel === tab ? null : tab })),
   setSidePanel: (sidePanel) => set({ sidePanel }),
   setShowSavesModal: (showSavesModal) => set({ showSavesModal }),
+  setShowTechTree: (showTechTree) => set({ showTechTree }),
   setLocale: (locale) => {
     if (typeof window !== "undefined") {
       window.localStorage.setItem("mc_locale", locale);

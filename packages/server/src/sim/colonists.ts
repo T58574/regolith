@@ -72,6 +72,16 @@ export interface ColonistStepOutput {
   aliveCount: number;
 }
 
+export interface ColonistStepModifiers {
+  waterConsumptionMult?: number;
+  oxygenConsumptionMult?: number;
+  radiationDamageMult?: number;
+  mhRecoveryMult?: number;
+  colonistEfficiencyMult?: number;
+  stormAlert?: boolean;
+  radiationPerSol?: number;
+}
+
 const COLONIST_WALK_CELLS_PER_SEC = 1.4;
 
 export function stepColonists(
@@ -80,7 +90,15 @@ export function stepColonists(
   resources: Record<ResourceId, number>,
   ticksPerSol: number,
   isDay: boolean,
+  modifiers?: ColonistStepModifiers,
 ): ColonistStepOutput {
+  const waterMult = modifiers?.waterConsumptionMult ?? 1;
+  const o2Mult = modifiers?.oxygenConsumptionMult ?? 1;
+  const radDmgMult = modifiers?.radiationDamageMult ?? 1;
+  const mhRecMult = modifiers?.mhRecoveryMult ?? 1;
+  const colEffMult = modifiers?.colonistEfficiencyMult ?? 1;
+  const stormAlert = modifiers?.stormAlert ?? false;
+  const radiationPerSol = modifiers?.radiationPerSol ?? 0;
   const sortedColonists = [...colonists].sort((a, b) => a.id - b.id);
   const sortedBuildings = [...buildings].sort((a, b) => a.id - b.id);
   const buildingById = new Map(sortedBuildings.map((b) => [b.id, b]));
@@ -149,17 +167,20 @@ export function stepColonists(
 
     const assigned = c.assignedBuildingId ? buildingById.get(c.assignedBuildingId) ?? null : null;
     let nearestShelter: StaffableBuilding | null = null;
-    let bestShelterDist = Infinity;
+    let bestShelterScore = Infinity;
     for (const s of shelters) {
       const [sx, sy] = buildingCenter(s);
       const d = planetSurfaceDistanceCells(c.face, c.x + 0.5, c.y + 0.5, s.face, sx, sy);
-      if (d < bestShelterDist) {
-        bestShelterDist = d;
+      // Prefer radiation-shielded shelters when radiation hazard is active
+      const score = radiationPerSol > 0 && s.def.radiationShielded ? d * 0.5 : d;
+      if (score < bestShelterScore) {
+        bestShelterScore = score;
         nearestShelter = s;
       }
     }
 
-    const workingTarget = assigned && (isDay || assigned.def.pressurized) ? assigned : null;
+    const canWorkHere = assigned && (isDay || assigned.def.pressurized) && (!stormAlert || assigned.def.pressurized);
+    const workingTarget = canWorkHere ? assigned : null;
     const goalBuilding = workingTarget ?? nearestShelter;
 
     if (goalBuilding) {
@@ -204,17 +225,19 @@ export function stepColonists(
       continue;
     }
 
+    const o2Need = perTickNeed * o2Mult;
     let hasO2 = false;
-    if ((resources.oxygen ?? 0) >= perTickNeed) {
-      resources.oxygen = Number((resources.oxygen - perTickNeed).toFixed(4));
+    if ((resources.oxygen ?? 0) >= o2Need) {
+      resources.oxygen = Number((resources.oxygen - o2Need).toFixed(4));
       hasO2 = true;
     } else {
       resources.oxygen = 0;
     }
 
+    const waterNeed = perTickNeed * waterMult;
     let hasWater = false;
-    if ((resources.water ?? 0) >= perTickNeed) {
-      resources.water = Number((resources.water - perTickNeed).toFixed(4));
+    if ((resources.water ?? 0) >= waterNeed) {
+      resources.water = Number((resources.water - waterNeed).toFixed(4));
       hasWater = true;
     } else {
       resources.water = 0;
@@ -248,10 +271,24 @@ export function stepColonists(
       lethalCause = lethalCause ?? "starvation";
     }
 
+    if (radiationPerSol > 0) {
+      const shelterBldg = c.inShelterId !== null ? buildingById.get(c.inShelterId) ?? null : null;
+      const radFactor = shelterBldg
+        ? shelterBldg.def.radiationShielded
+          ? 0
+          : 0.15
+        : 1;
+      if (radFactor > 0) {
+        hpDelta -= (radiationPerSol * radFactor * radDmgMult) / ticksPerSol;
+        mhDelta -= (6 * radFactor) / ticksPerSol;
+        lethalCause = lethalCause ?? "radiation";
+      }
+    }
+
     if (hasO2 && hasWater && hasFood) {
       if (c.inShelterId !== null) {
         hpDelta += (4 * medBonus) / ticksPerSol;
-        mhDelta += (overcrowded ? -4 : 4 * medBonus) / ticksPerSol;
+        mhDelta += (overcrowded ? -4 : 4 * medBonus * mhRecMult) / ticksPerSol;
       } else {
         mhDelta -= 1.5 / ticksPerSol;
       }
@@ -283,7 +320,7 @@ export function stepColonists(
     const avgEff =
       activeCrew.reduce((acc, c) => acc + colonistEfficiency(c.hp, c.mh), 0) / activeCrew.length;
     const coverage = activeCrew.length / b.def.crewSlots;
-    staffingMultiplier.set(b.id, Number((avgEff * coverage).toFixed(3)));
+    staffingMultiplier.set(b.id, Number((avgEff * coverage * colEffMult).toFixed(3)));
   }
 
   return {

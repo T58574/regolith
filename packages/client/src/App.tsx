@@ -17,6 +17,7 @@ import {
   type SpeedMultiplier,
 } from "@marscolony/shared";
 import { WorldViewport } from "./components/WorldViewport.js";
+import { TechTreeModal } from "./components/TechTreeModal.js";
 import {
   IconArrowUp,
   IconBolt,
@@ -37,7 +38,7 @@ import {
   IconUsers,
   ResourceIcon,
 } from "./components/Icons.js";
-import { BUILDINGS, BUILDINGS_BY_ID, ROBOTS } from "./gameData.js";
+import { BUILDINGS, BUILDINGS_BY_ID, ROBOTS, TECH_NODES } from "./gameData.js";
 import { translate } from "./i18n.js";
 import { useColonyStore } from "./store.js";
 import { renderAllBuildingThumbnails } from "./voxel/previewRenderer.js";
@@ -91,6 +92,7 @@ export function App(): ReactElement {
   const showBuildDock = useColonyStore((s) => s.showBuildDock);
   const sidePanel = useColonyStore((s) => s.sidePanel);
   const showSavesModal = useColonyStore((s) => s.showSavesModal);
+  const showTechTree = useColonyStore((s) => s.showTechTree);
   const locale = useColonyStore((s) => s.locale);
   const buildModeDefId = useColonyStore((s) => s.buildModeDefId);
   const selectedBuildingId = useColonyStore((s) => s.selectedBuildingId);
@@ -108,7 +110,16 @@ export function App(): ReactElement {
   const toggleSidePanel = useColonyStore((s) => s.toggleSidePanel);
   const setSidePanel = useColonyStore((s) => s.setSidePanel);
   const setShowSavesModal = useColonyStore((s) => s.setShowSavesModal);
+  const setShowTechTree = useColonyStore((s) => s.setShowTechTree);
   const setBuildModeDefId = useColonyStore((s) => s.setBuildModeDefId);
+
+  const unlockedTechSet = new Set(snapshot?.unlockedTech ?? []);
+  const unlockedRobotSet = new Set<string>(["rover_mk1"]);
+  for (const tn of TECH_NODES) {
+    if (tn.effect.unlockRobot && unlockedTechSet.has(tn.id)) {
+      unlockedRobotSet.add(tn.effect.unlockRobot);
+    }
+  }
 
   const [tierFilter, setTierFilter] = useState<number>(1);
   const [chatInput, setChatInput] = useState("");
@@ -327,6 +338,16 @@ export function App(): ReactElement {
               {snapshot.colonistCount}/{snapshot.housingCapacity}
             </span>
           )}
+          {snapshot && (
+            <span
+              className={`pill ${snapshot.weather.phase === "active" ? "danger" : snapshot.weather.phase === "warning" ? "warn" : ""}`}
+              title={t("ui.weather")}
+            >
+              {snapshot.weather.phase === "clear"
+                ? t("ui.clearSky")
+                : `${snapshot.weather.phase === "warning" ? t("ui.stormWarning") : t("ui.stormActive")}: ${t(`weather.${snapshot.weather.type}`)} (${snapshot.weather.remainingSols.toFixed(1)}s)`}
+            </span>
+          )}
         </div>
 
         <div className="hud-resources">
@@ -382,6 +403,13 @@ export function App(): ReactElement {
             onClick={() => toggleSidePanel("robots")}
           >
             <IconRobot size={13} /> {t("tab.robots")}
+          </button>
+          <button
+            type="button"
+            className={`hud-btn ${showTechTree ? "active" : ""}`}
+            onClick={() => setShowTechTree(!showTechTree)}
+          >
+            {t("ui.techTree")} ({snapshot ? snapshot.science.toFixed(0) : 0})
           </button>
           <button
             type="button"
@@ -546,6 +574,15 @@ export function App(): ReactElement {
                 )}
               </div>
               <div className="hud-group">
+                {(selectedBuilding.hp < selectedBuilding.maxHp || selectedBuilding.faulted) && (
+                  <button
+                    type="button"
+                    className="hud-btn"
+                    onClick={() => sendIntent?.({ type: "repair_building", entityId: selectedBuilding.id })}
+                  >
+                    {t("ui.repair")}
+                  </button>
+                )}
                 {selectedBuilding.defId !== "hope_shuttle" && selectedBuilding.level < 3 && (
                   <button
                     type="button"
@@ -622,13 +659,16 @@ export function App(): ReactElement {
               <div className="build-dock-strip" ref={dockScrollRef} onWheel={onDockWheel}>
                 {buildableList.map((b) => {
                   const active = buildModeDefId === b.id;
+                  const techLocked = Boolean(b.requiredTech && !unlockedTechSet.has(b.requiredTech));
                   const thumb = thumbnails.get(b.id);
                   return (
                     <button
                       key={b.id}
                       type="button"
-                      className={`dock-card ${active ? "active" : ""}`}
-                      onClick={() => setBuildModeDefId(active ? null : b.id)}
+                      disabled={techLocked}
+                      title={techLocked && b.requiredTech ? `${t("ui.prereqs")}: ${t(`tech.${b.requiredTech}`)}` : undefined}
+                      className={`dock-card ${active ? "active" : ""} ${techLocked ? "locked" : ""}`}
+                      onClick={() => !techLocked && setBuildModeDefId(active ? null : b.id)}
                     >
                       <div className="dock-preview">
                         {thumb ? (
@@ -816,9 +856,10 @@ export function App(): ReactElement {
                     <button
                       type="button"
                       className="hud-btn"
+                      disabled={!unlockedRobotSet.has(r.id)}
                       onClick={() => sendIntent?.({ type: "craft_robot", robotType: r.id })}
                     >
-                      {t("robots.craft")}
+                      {unlockedRobotSet.has(r.id) ? t("robots.craft") : t("ui.locked")}
                     </button>
                   </div>
                 ))}
@@ -923,6 +964,7 @@ export function App(): ReactElement {
           </div>
         </div>
       )}
+      <TechTreeModal />
     </div>
   );
 }
