@@ -637,11 +637,31 @@ export function App(): ReactElement {
                   HP {Math.round(selectedBuilding.hp)}/{selectedBuilding.maxHp} · Eff{" "}
                   {Math.round(selectedBuilding.efficiency * 100)}%
                 </span>
-                {(selectedBuilding.constructionProgress ?? 1) < 1 && (
+                {selectedDef.crewSlots > 0 && (() => {
+                  const assignedCrew =
+                    snapshot?.colonists.filter(
+                      (c) => c.alive && c.assignedBuildingId === selectedBuilding.id,
+                    ).length ?? 0;
+                  return (
+                    <span
+                      className={`pill ${assignedCrew >= selectedDef.crewSlots ? "ok" : "warn"}`}
+                    >
+                      {t("ui.crew")}: {assignedCrew}/{selectedDef.crewSlots}
+                    </span>
+                  );
+                })()}
+                {selectedBuilding.deconstructing ? (
                   <span className="pill warn">
-                    {t("ui.constructing")}{" "}
+                    {t("ui.deconstructing")}{" "}
                     {Math.round((selectedBuilding.constructionProgress ?? 0) * 100)}%
                   </span>
+                ) : (
+                  (selectedBuilding.constructionProgress ?? 1) < 1 && (
+                    <span className="pill warn">
+                      {t("ui.constructing")}{" "}
+                      {Math.round((selectedBuilding.constructionProgress ?? 0) * 100)}%
+                    </span>
+                  )
                 )}
                 {Object.entries(selectedBuilding.outputBuffer).map(([rk, amt]) =>
                   (amt ?? 0) > 0.05 ? (
@@ -659,56 +679,61 @@ export function App(): ReactElement {
                 )}
               </div>
               <div className="hud-group">
-                {(selectedBuilding.hp < selectedBuilding.maxHp || selectedBuilding.faulted) && (
-                  <button
-                    type="button"
-                    className="hud-btn"
-                    disabled={!canAffordRepair}
-                    title={t("ui.repairCost")}
-                    onClick={() => sendIntent?.({ type: "repair_building", entityId: selectedBuilding.id })}
-                  >
-                    <span>{t("ui.repair")}</span>
-                    {repairCostEntries.map(([rk, req]) => {
-                      const short = (snapshot?.resources[rk] ?? 0) < req;
-                      return (
-                        <span key={rk} className={`btn-cost-pill ${short ? "short" : ""}`}>
-                          <ResourceIcon id={rk} size={11} />
-                          <span>{req}</span>
-                        </span>
-                      );
-                    })}
-                  </button>
-                )}
-                {selectedBuilding.defId !== "hope_shuttle" && selectedBuilding.level < 3 && (
-                  <button
-                    type="button"
-                    className="hud-btn"
-                    disabled={!canAffordUpgrade}
-                    title={t("ui.upgradeCost")}
-                    onClick={() => sendIntent?.({ type: "upgrade", entityId: selectedBuilding.id })}
-                  >
-                    <IconArrowUp size={13} />
-                    <span>
-                      {t("hud.upgrade")} L{selectedBuilding.level + 1}
-                    </span>
-                    {upgradeCostEntries.map(([rk, req]) => {
-                      const short = (snapshot?.resources[rk] ?? 0) < req;
-                      return (
-                        <span key={rk} className={`btn-cost-pill ${short ? "short" : ""}`}>
-                          <ResourceIcon id={rk} size={11} />
-                          <span>{req}</span>
-                        </span>
-                      );
-                    })}
-                  </button>
-                )}
-                {selectedBuilding.defId !== "hope_shuttle" && (
+                {!selectedBuilding.deconstructing &&
+                  (selectedBuilding.hp < selectedBuilding.maxHp || selectedBuilding.faulted) && (
+                    <button
+                      type="button"
+                      className="hud-btn"
+                      disabled={!canAffordRepair}
+                      title={t("ui.repairCost")}
+                      onClick={() =>
+                        sendIntent?.({ type: "repair_building", entityId: selectedBuilding.id })
+                      }
+                    >
+                      <span>{t("ui.repair")}</span>
+                      {repairCostEntries.map(([rk, req]) => {
+                        const short = (snapshot?.resources[rk] ?? 0) < req;
+                        return (
+                          <span key={rk} className={`btn-cost-pill ${short ? "short" : ""}`}>
+                            <ResourceIcon id={rk} size={11} />
+                            <span>{req}</span>
+                          </span>
+                        );
+                      })}
+                    </button>
+                  )}
+                {!selectedBuilding.deconstructing &&
+                  selectedBuilding.defId !== "hope_shuttle" &&
+                  selectedBuilding.level < 3 && (
+                    <button
+                      type="button"
+                      className="hud-btn"
+                      disabled={!canAffordUpgrade}
+                      title={`${t("ui.upgradeCost")} · ${selectedBuilding.level === 1 ? t("ui.upgradeEffectL2") : t("ui.upgradeEffectL3")}`}
+                      onClick={() => sendIntent?.({ type: "upgrade", entityId: selectedBuilding.id })}
+                    >
+                      <IconArrowUp size={13} />
+                      <span>
+                        {t("hud.upgrade")} L{selectedBuilding.level + 1} (
+                        {selectedBuilding.level === 1 ? "+50%" : "+40%"})
+                      </span>
+                      {upgradeCostEntries.map(([rk, req]) => {
+                        const short = (snapshot?.resources[rk] ?? 0) < req;
+                        return (
+                          <span key={rk} className={`btn-cost-pill ${short ? "short" : ""}`}>
+                            <ResourceIcon id={rk} size={11} />
+                            <span>{req}</span>
+                          </span>
+                        );
+                      })}
+                    </button>
+                  )}
+                {selectedBuilding.defId !== "hope_shuttle" && !selectedBuilding.deconstructing && (
                   <button
                     type="button"
                     className="hud-btn danger"
                     onClick={() => {
                       sendIntent?.({ type: "demolish", entityId: selectedBuilding.id });
-                      useColonyStore.getState().setSelectedBuildingId(null);
                     }}
                   >
                     <IconTrash size={13} /> {t("hud.demolish")}

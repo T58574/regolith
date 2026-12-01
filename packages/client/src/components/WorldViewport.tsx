@@ -368,6 +368,12 @@ export function WorldViewport(): ReactElement {
       transparent: true,
       opacity: 0.42,
     });
+    const buildingDeconstructMat = new THREE.MeshBasicMaterial({
+      color: 0xe06c3a,
+      wireframe: true,
+      transparent: true,
+      opacity: 0.5,
+    });
 
     // Planet terrain chunk group (216 curved chunks)
     const chunkGroup = new THREE.Group();
@@ -858,11 +864,13 @@ export function WorldViewport(): ReactElement {
         const def = BUILDINGS_BY_ID.get(b.defId);
         if (!def) continue;
         const prog = b.constructionProgress ?? 1;
-        const isConstructing = prog < 1;
-        const sig = `${b.defId}@${b.face}:${b.x},${b.y}:L${b.level}:C${isConstructing ? 1 : 0}`;
+        const isDeconstructing = Boolean(b.deconstructing);
+        const isConstructing = !isDeconstructing && prog < 1;
+        const isInProgress = isConstructing || isDeconstructing;
+        const sig = `${b.defId}@${b.face}:${b.x},${b.y}:L${b.level}:C${isConstructing ? 1 : isDeconstructing ? 2 : 0}`;
         const existing = buildingVisuals.get(b.id);
         if (existing && existing.sig === sig) {
-          if (isConstructing) {
+          if (isInProgress) {
             existing.solidMesh.scale.y = 0.15 + 0.85 * prog;
           }
           continue;
@@ -878,16 +886,19 @@ export function WorldViewport(): ReactElement {
         const grp = new THREE.Group();
         const solidMesh = new THREE.Mesh(
           geos.solid,
-          isConstructing ? buildingConstructMat : buildingSolidMat,
+          isInProgress ? buildingConstructMat : buildingSolidMat,
         );
-        solidMesh.castShadow = !isConstructing;
+        solidMesh.castShadow = !isInProgress;
         solidMesh.receiveShadow = true;
-        if (isConstructing) {
+        if (isInProgress) {
           solidMesh.scale.y = 0.15 + 0.85 * prog;
         }
         grp.add(solidMesh);
-        if (isConstructing) {
-          const scaffoldMesh = new THREE.Mesh(geos.solid, buildingScaffoldMat);
+        if (isInProgress) {
+          const scaffoldMesh = new THREE.Mesh(
+            geos.solid,
+            isDeconstructing ? buildingDeconstructMat : buildingScaffoldMat,
+          );
           grp.add(scaffoldMesh);
         } else if (geos.emissive) {
           const emMesh = new THREE.Mesh(geos.emissive, buildingEmissiveMat);
@@ -1079,7 +1090,7 @@ export function WorldViewport(): ReactElement {
           inst.curElev += (inst.targetElev - inst.curElev) * Math.min(1, dt * 10);
 
           const fc = unitDirToFaceCoord(inst.curDir.x, inst.curDir.y, inst.curDir.z);
-          buildSurfaceBasis(fc.face, fc.x, fc.y, inst.curElev, tmpPos, tmpQuat, inst.heading - Math.PI / 2);
+          buildSurfaceBasis(fc.face, fc.x, fc.y, inst.curElev, tmpPos, tmpQuat, inst.heading + Math.PI / 2);
           inst.rig.root.position.copy(tmpPos);
           inst.rig.root.quaternion.copy(tmpQuat);
 
@@ -1106,7 +1117,7 @@ export function WorldViewport(): ReactElement {
         // Articulated animated 3D EVA Astronauts on curved sphere
         const seenColonists = new Set<number>();
         for (const c of snap.colonists) {
-          if (!c.alive || c.inShelterId !== null) continue;
+          if (!c.alive || c.inShelterId !== null || c.state === "working") continue;
           seenColonists.add(c.id);
           const d = faceCoordToUnitDir(c.face, c.x + 0.5, c.y + 0.5);
           const h = terrain ? getHeightAt(terrain, c.face, Math.floor(c.x), Math.floor(c.y)) : 5;
@@ -1142,11 +1153,11 @@ export function WorldViewport(): ReactElement {
           inst.curElev += (inst.targetElev - inst.curElev) * Math.min(1, dt * 10);
 
           const fc = unitDirToFaceCoord(inst.curDir.x, inst.curDir.y, inst.curDir.z);
-          buildSurfaceBasis(fc.face, fc.x, fc.y, inst.curElev, tmpPos, tmpQuat, inst.heading - Math.PI / 2);
+          buildSurfaceBasis(fc.face, fc.x, fc.y, inst.curElev, tmpPos, tmpQuat, inst.heading + Math.PI / 2);
           inst.rig.root.position.copy(tmpPos);
           inst.rig.root.quaternion.copy(tmpQuat);
 
-          animateColonistRig(inst.rig, moveDist > 0.015 || c.state === "commuting", c.state === "working", dt, timeSec);
+          animateColonistRig(inst.rig, moveDist > 0.015 || c.state === "commuting", false, dt, timeSec);
         }
 
         for (const [id, inst] of colonistInstances.entries()) {

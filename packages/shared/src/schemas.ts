@@ -243,6 +243,7 @@ export type ColonistSnapshot = z.infer<typeof ColonistSnapshotSchema>;
 export const BuildingStatusReasonSchema = z.enum([
   "ok",
   "constructing",
+  "deconstructing",
   "no_power_link",
   "brownout",
   "night_solar",
@@ -264,6 +265,7 @@ export const BuildingSnapshotSchema = z.object({
   hp: z.number().nonnegative(),
   maxHp: z.number().positive(),
   constructionProgress: z.number().min(0).max(1).optional(),
+  deconstructing: z.boolean().optional(),
   faulted: z.boolean().optional(),
   ownerId: z.string(),
   online: z.boolean(),
@@ -570,6 +572,7 @@ export const SaveFileSchema = z.object({
         level: z.union([z.literal(1), z.literal(2), z.literal(3)]),
         hp: z.number().nonnegative(),
         constructionProgress: z.number().min(0).max(1).optional(),
+        deconstructing: z.boolean().optional(),
         faulted: z.boolean().optional(),
         ownerId: z.string(),
         inputBuffer: ResourceAmountMapSchema,

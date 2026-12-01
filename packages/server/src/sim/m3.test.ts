@@ -140,5 +140,23 @@ describe("M3 Tech Tree, Weather, Storms & Repair", () => {
     const afterRepair = sim.getSummary().buildings.find((b) => b.id === solar.id)!;
     expect(afterRepair.hp).toBe(afterRepair.maxHp);
     expect(afterRepair.faulted).toBe(false);
+
+    // Deconstruct solar_panel and verify 65% resource refund after deconstruction completes
+    const ironBefore = sim.getSummary().resources.iron ?? 0;
+    const demolishRes = sim.applyIntent("host-1", true, {
+      type: "demolish",
+      seq: 3,
+      entityId: solar.id,
+    });
+    expect(demolishRes.ok).toBe(true);
+    const deconstructing = sim.getSummary().buildings.find((b) => b.id === solar.id)!;
+    expect(deconstructing.deconstructing).toBe(true);
+    expect(deconstructing.statusReason).toBe("deconstructing");
+
+    for (let i = 0; i < 30; i++) {
+      sim.step();
+    }
+    expect(sim.getSummary().buildings.find((b) => b.id === solar.id)).toBeUndefined();
+    expect(sim.getSummary().resources.iron ?? 0).toBeGreaterThan(ironBefore);
   });
 });

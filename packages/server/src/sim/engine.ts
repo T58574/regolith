@@ -64,6 +64,7 @@ export interface BuildingEntity {
   level: 1 | 2 | 3;
   hp: number;
   constructionProgress: number;
+  deconstructing: boolean;
   faulted: boolean;
   ownerId: string;
   online: boolean;
@@ -294,6 +295,7 @@ export class SimEngine {
       level: 1,
       hp: Math.round(def.maxHp * this.techModifiers.buildingHpMult),
       constructionProgress: defId === "hope_shuttle" ? 1 : 0,
+      deconstructing: false,
       faulted: false,
       ownerId,
       online: true,
@@ -435,7 +437,7 @@ export class SimEngine {
       y: b.y,
       level: b.level,
       hp: b.hp,
-      faulted: b.faulted || b.constructionProgress < 1,
+      faulted: b.faulted || b.constructionProgress < 1 || b.deconstructing,
     }));
     const solved = solvePowerGrid(inputs, this.isDaytime(), this.batteryKwh, {
       solarMultiplier: this.techModifiers.solarOutputMult * stormSolarFactor,
@@ -460,7 +462,11 @@ export class SimEngine {
       const maxHp = this.getEffectiveMaxHp(def.maxHp);
       const hpRatio = Math.max(0, Math.min(1, b.hp / maxHp));
 
-      if (b.constructionProgress < 1) {
+      if (b.deconstructing) {
+        b.online = false;
+        b.efficiency = 0;
+        b.statusReason = "deconstructing";
+      } else if (b.constructionProgress < 1) {
         b.online = false;
         b.efficiency = 0;
         b.statusReason = "constructing";
@@ -606,7 +612,13 @@ export class SimEngine {
         if (!isHost && entity.ownerId !== playerId) {
           return { ok: false, reason: "forbidden_not_owner" };
         }
-        this.removeBuildingInternal(entity);
+        if (entity.deconstructing) {
+          return { ok: false, reason: "already_deconstructing" };
+        }
+        entity.deconstructing = true;
+        entity.online = false;
+        entity.efficiency = 0;
+        entity.statusReason = "deconstructing";
         this.refreshPowerGrid(false);
         return { ok: true };
       }
@@ -980,6 +992,22 @@ export class SimEngine {
     const sortedRobots = [...this.robots.values()].sort((a, b) => a.id - b.id);
     const sortedBuildings = [...this.buildings.values()].sort((a, b) => a.id - b.id);
 
+    const reservedPickupByKey = new Map<string, number>();
+    const reservedFeedByKey = new Map<string, number>();
+    for (const other of sortedRobots) {
+      if (other.state !== "to_pickup" || !other.cargoResource) continue;
+      const oDef = this.data.robotsById.get(other.defId);
+      const oCap = (oDef?.cargoCapacity ?? 6) * this.techModifiers.robotCargoMult;
+      if (other.jobSourceId !== null) {
+        const key = `${other.jobSourceId}:${other.cargoResource}`;
+        reservedPickupByKey.set(key, (reservedPickupByKey.get(key) ?? 0) + oCap);
+      }
+      if (other.jobDestId !== null) {
+        const fKey = `${other.jobDestId}:${other.cargoResource}`;
+        reservedFeedByKey.set(fKey, (reservedFeedByKey.get(fKey) ?? 0) + oCap);
+      }
+    }
+
     for (const r of sortedRobots) {
       const rDef = this.data.robotsById.get(r.defId);
       if (!rDef) continue;
@@ -1017,11 +1045,13 @@ export class SimEngine {
           const bDef = this.data.buildingsById.get(b.defId)!;
           const cap = Math.max(1, bDef.bufferCapacity);
           for (const [resKey, amt] of Object.entries(b.outputBuffer)) {
-            if ((amt ?? 0) < 2) continue;
             const resId = resKey as ResourceId;
+            const reserved = reservedPickupByKey.get(`${b.id}:${resId}`) ?? 0;
+            const available = (amt ?? 0) - reserved;
+            if (available < 2) continue;
             const prio = this.logisticsPriorities[resId] ?? 2;
             const dist = planetSurfaceDistanceCells(r.face, r.x + 0.5, r.y + 0.5, b.face, b.x + 0.5, b.y + 0.5);
-            const score = prio * 100 + ((amt ?? 0) / cap) * 40 - dist;
+            const score = prio * 100 + (available / cap) * 40 - dist;
             if (score > bestScore) {
               bestScore = score;
               bestSource = b;
@@ -1040,8 +1070,9 @@ export class SimEngine {
             for (const [resKey] of Object.entries(bDef.inputsPerSol)) {
               const resId = resKey as ResourceId;
               const currentIn = b.inputBuffer[resId] ?? 0;
+              const incoming = reservedFeedByKey.get(`${b.id}:${resId}`) ?? 0;
               const depot = this.findDepotTarget(b.face, b.x, b.y);
-              if (currentIn < 10 && depot && depot.id !== b.id && (this.resources[resId] ?? 0) >= 4) {
+              if (currentIn + incoming < 10 && depot && depot.id !== b.id && (this.resources[resId] ?? 0) >= 4) {
                 const prio = this.logisticsPriorities[resId] ?? 2;
                 const dist = planetSurfaceDistanceCells(
                   r.face,
@@ -1077,6 +1108,9 @@ export class SimEngine {
               r.cargoResource = bestFeed.resId;
               r.state = "to_pickup";
               r.path = findGridPath(r.face, r.x, r.y, adj.face, adj.x, adj.y, blocked);
+              const myCap = rDef.cargoCapacity * this.techModifiers.robotCargoMult;
+              const fKey = `${bestFeed.dest.id}:${bestFeed.resId}`;
+              reservedFeedByKey.set(fKey, (reservedFeedByKey.get(fKey) ?? 0) + myCap);
             }
           }
           continue;
@@ -1115,6 +1149,9 @@ export class SimEngine {
               r.cargoResource = bestRes;
               r.state = "to_pickup";
               r.path = findGridPath(r.face, r.x, r.y, adj.face, adj.x, adj.y, blocked);
+              const myCap = rDef.cargoCapacity * this.techModifiers.robotCargoMult;
+              const pKey = `${bestSource.id}:${bestRes}`;
+              reservedPickupByKey.set(pKey, (reservedPickupByKey.get(pKey) ?? 0) + myCap);
             }
           }
         }
@@ -1347,13 +1384,29 @@ export class SimEngine {
     );
     const sorted = [...this.buildings.values()].sort((a, b) => a.id - b.id);
     for (const b of sorted) {
-      if (b.constructionProgress >= 1) continue;
+      if (!b.deconstructing && b.constructionProgress >= 1) continue;
       const def = this.data.buildingsById.get(b.defId);
       if (!def) continue;
       const hasNearbyEngineer = engineers.some(
         (r) => planetSurfaceDistanceCells(r.face, r.x, r.y, b.face, b.x, b.y) <= 16,
       );
       const engineerMult = hasNearbyEngineer ? 1.5 : 1;
+      if (b.deconstructing) {
+        const durationSec = 1.5 + def.tier;
+        const delta = (this.techModifiers.repairSpeedMult * engineerMult) / (durationSec * SIM_TICK_HZ);
+        const next = b.constructionProgress - delta;
+        if (next <= 0.001) {
+          for (const [resKey, amt] of Object.entries(def.cost)) {
+            const id = resKey as ResourceId;
+            const refund = Math.max(1, Math.floor((amt ?? 0) * 0.65));
+            this.resources[id] = Number(((this.resources[id] ?? 0) + refund).toFixed(4));
+          }
+          this.removeBuildingInternal(b);
+        } else {
+          b.constructionProgress = Number(next.toFixed(4));
+        }
+        continue;
+      }
       const durationSec = 2 + def.tier * 1.5;
       const delta = (this.techModifiers.repairSpeedMult * engineerMult) / (durationSec * SIM_TICK_HZ);
       const next = b.constructionProgress + delta;
@@ -1575,6 +1628,7 @@ export class SimEngine {
           hp: Number(b.hp.toFixed(1)),
           maxHp: this.getEffectiveMaxHp(def.maxHp),
           constructionProgress: b.constructionProgress,
+          deconstructing: b.deconstructing,
           faulted: b.faulted,
           ownerId: b.ownerId,
           online: b.online,
@@ -1676,6 +1730,7 @@ export class SimEngine {
           level: b.level,
           hp: b.hp,
           constructionProgress: b.constructionProgress,
+          deconstructing: b.deconstructing,
           faulted: b.faulted,
           ownerId: b.ownerId,
           inputBuffer: { ...b.inputBuffer },
@@ -1763,6 +1818,7 @@ export class SimEngine {
       engine.buildings.set(b.id, {
         ...b,
         constructionProgress: b.constructionProgress ?? 1,
+        deconstructing: b.deconstructing ?? false,
         faulted: b.faulted ?? false,
         online: true,
         efficiency: 1,
