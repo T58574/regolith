@@ -1,60 +1,54 @@
-# Mars Colony
+# Regolith
 
-Multiplayer co-op voxel survival sandbox for 1–4 players over LAN.
+Multiplayer co-op 3D Mars colony survival sandbox for 1 to 4 players over LAN, built as a TypeScript monorepo with an authoritative simulation server and a browser-based voxel client.
 
-## Architecture & Docs
+## Features
+
+- **Spherical Buildable Mars**: Voxel terrain with greedy meshing worker, ambient occlusion, ground power cables, and 0.25m high-resolution building models.
+- **Colony Simulation**: Colonist survival needs, power grid management, A* courier rovers, automated crafting/priorities, dust storms, and repair mechanics.
+- **Progression**: 62-node tech tree, Earth alignment shuttle trade cycles, Mars artifacts, and 32 achievements.
+- **Zero-Install LAN Co-op**: Single-port host server; players join from any modern browser on the local network with atomic saves and reconnect support.
+
+## Documentation
 
 - [Game Data & Balance Spec](docs/GAME_DATA_SPEC.md)
 - [Technical Architecture](docs/ARCHITECTURE.md)
 - [Network Protocol & Saves](docs/PROTOCOL_AND_SAVES.md)
-- [Project Journal (ADR Log)](docs/JOURNAL.md)
-- [Repository Rules](AGENTS.md)
+- [Project Journal](docs/JOURNAL.md)
 
 ## Requirements
 
-- **Node.js** `>= 22`
-- **pnpm** (bundled via `corepack enable` or `corepack pnpm`)
+- Node.js `>= 22`
+- pnpm (via `corepack enable`)
 
 ## Quick Start
 
 ```bash
-# Enable pnpm via Node's built-in Corepack (once per machine)
-corepack enable
+git clone https://github.com/T58574/regolith.git
+cd regolith
 
-# Install dependencies
+corepack enable
 pnpm install
 
 # Development mode (server + Vite client with HMR)
 pnpm dev
 
-# Production build & single-port LAN host (default 0.0.0.0:3000)
+# Production build & LAN host (default 0.0.0.0:3000)
 pnpm build
 pnpm host
 ```
-
-## Hosting on Windows LAN
-
-1. Pull latest changes: `git pull`
-2. Build and start the host server:
-   ```powershell
-   pnpm install
-   pnpm build
-   pnpm host
-   ```
-3. The server prints your LAN URLs (for example `http://192.168.x.x:3000`). Share that link with friends on the same network; they join directly in a browser with no install.
-4. **Windows Firewall (one-time):** Allow incoming TCP connections on port `3000` (or your custom `PORT` env var) on Private networks:
-   ```powershell
-   New-NetFirewallRule -DisplayName "Mars Colony LAN" -Direction Inbound -Protocol TCP -LocalPort 3000 -Action Allow -Profile Private
-   ```
 
 ## Scripts
 
 | Command | Purpose |
 |---|---|
-| `pnpm dev` | Run server and client dev servers concurrently |
-| `pnpm build` | Build `shared`, `server`, and `client` bundles |
-| `pnpm host` | Start production server serving both client & WebSocket on `HOST:PORT` |
-| `pnpm test` | Run unit, determinism, and data-integrity test suites (Vitest) |
-| `pnpm typecheck` | Strict TypeScript type checking across all packages |
-| `pnpm lint` | Run ESLint + custom no-emoji repository check |
-| `pnpm bench` | Run headless 10 Hz simulation soak benchmark |
+| `pnpm dev` | Run simulation server and Vite client concurrently |
+| `pnpm build` | Build shared, server, and client packages |
+| `pnpm host` | Start single-port LAN host server |
+| `pnpm test` | Run Vitest suite |
+| `pnpm typecheck` | Run TypeScript type checking across workspaces |
+| `pnpm lint` | Run ESLint across packages |
+
+## License
+
+MIT. See [LICENSE](LICENSE).
